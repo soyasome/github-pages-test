@@ -31,7 +31,7 @@ export default {
     params: [
         { key: 'count', label: '粒子数', type: 'select', options: [1000, 2000, 4000, 8000], value: 2000, reset: true },
         { key: 'gravity', label: '重力の強さ', type: 'range', min: 0, max: 2, step: 0.1, value: 1 },
-        { key: 'substeps', label: '計算の細かさ（ステップ / フレーム）', type: 'range', min: 1, max: 4, step: 1, value: 3 },
+        { key: 'substeps', label: '計算の細かさ（ステップ / フレーム）', type: 'range', min: 1, max: 4, step: 1, value: 2 },
         { key: 'iterations', label: '反復回数', type: 'range', min: 1, max: 6, step: 1, value: 3 },
         { key: 'viscosity', label: '粘性', type: 'range', min: 0, max: 0.5, step: 0.01, value: 0.05 },
         { key: 'cohesion', label: '表面張力', type: 'range', min: 0, max: 1, step: 0.05, value: 0.3 },
@@ -165,6 +165,8 @@ class PBF {
                 impulseX: k === 0 ? impulseX : 0,
                 impulseY: k === 0 ? impulseY : 0,
                 stirs,
+                // 渦の補強は重いので、このフレームの最後のステップでまとめて 1 回だけかける
+                vorticityDt: k === steps - 1 ? sdt * steps : 0,
             });
         }
         if (fingers.length === 0) s.colliders = [];

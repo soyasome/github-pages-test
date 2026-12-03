@@ -48,7 +48,7 @@ python3 -m http.server 8000
 | `fluid/sims/ripple.js` | ① 波紋（2 次元の波動方程式）。背景はタイル / カメラ映像 |
 | `fluid/sims/pbf.js` | ④ PBF の入力（傾き・指・シェイク）と描画 |
 | `fluid/sims/pbf-solver.js` | ④ PBF の計算本体（DOM に依存しないので Node.js でも動く） |
-| `fluid/sims/shared/grid.js` | 一様格子による近傍探索（粒子法で共用） |
+| `fluid/sims/shared/grid.js` | 一様格子による近傍探索（粒子法で共用）。マスの大きさは影響半径の半分、粒子をマス順に並べ替えてキャッシュに乗せる |
 | `fluid/sims/shared/kernels.js` | 2 次元の SPH カーネル関数（粒子法で共用） |
 
 新しいシミュレーションを追加するには:
