@@ -7,10 +7,13 @@
 // 1 ステップの流れ（step）:
 //   1. 外力（重力・かき混ぜ・衝撃）を速度に加える
 //   2. 位置を予測する  p* = x + dt·v
-//   3. 予測位置で近傍探索
+//   3. 予測位置で近傍探索。あわせて粒子をマス順に並べ替える（キャッシュに当たりやすくするため）
 //   4. 密度の制約を反復して解く（λ を求める → 位置の補正 Δp → 壁・障害物との衝突）
-//   5. 速度を求め直す v = (p* − x) / dt、渦の補強・XSPH 粘性をかける
+//   5. 速度を求め直す v = (p* − x) / dt、XSPH 粘性をかける
+//      渦の補強は重いので、forces.vorticityDt を渡されたステップでだけ（1 フレームに 1 回）行う
 //   6. x = p*
+//
+// 粒子の並び順はステップごとに変わるので、外から粒子を番号で追いかけないこと。
 
 import { kernels2D } from './shared/kernels.js';
 import { NeighborGrid } from './shared/grid.js';
@@ -31,7 +34,7 @@ export class PBFSolver {
         this.width = width;
         this.height = height;
         this.k = kernels2D(H);
-        this.grid = new NeighborGrid(H);
+        this.grid = new NeighborGrid(H / 2);   // マスの大きさは影響半径の半分が最も速い（grid.js 参照）
 
         const f = () => new Float32Array(count);
         this.x = f(); this.y = f();          // 位置
@@ -95,10 +98,11 @@ export class PBFSolver {
         if (ys[i] < r) ys[i] = r; else if (ys[i] > yMax) ys[i] = yMax;
     }
 
-    // forces: { gx, gy, impulseX, impulseY, stirs: [{ x, y, r, vx, vy, strength }] }
+    // forces: { gx, gy, impulseX, impulseY, stirs: [{ x, y, r, vx, vy, strength }], vorticityDt }
+    //   vorticityDt: このステップで渦の補強をかけるときの時間（前回かけてからの経過時間）。省略時はかけない
     step(dt, forces) {
         const { n, x, y, px, py, vx, vy } = this;
-        const { gx = 0, gy = 0, impulseX = 0, impulseY = 0, stirs = [] } = forces;
+        const { gx = 0, gy = 0, impulseX = 0, impulseY = 0, stirs = [], vorticityDt = 0 } = forces;
 
         // 1〜2. 外力と位置の予測
         for (let i = 0; i < n; i++) {
@@ -127,8 +131,8 @@ export class PBFSolver {
             this.clampToBox(i, px, py);
         }
 
-        // 3. 近傍探索
-        this.grid.build(px, py, n, this.width, this.height, H);
+        // 3. 近傍探索（粒子の配列もマス順に並べ替える）
+        this.grid.build(px, py, n, this.width, this.height, H, [x, y, px, py, vx, vy]);
 
         // 4. 密度の制約を反復して解く
         for (let it = 0; it < this.params.iterations; it++) {
@@ -150,7 +154,7 @@ export class PBFSolver {
             vx[i] = ux;
             vy[i] = uy;
         }
-        if (this.params.vorticity > 0) this.applyVorticity(dt);
+        if (this.params.vorticity > 0 && vorticityDt > 0) this.applyVorticity(vorticityDt);
         if (this.params.viscosity > 0) this.applyXSPH();
         x.set(px);
         y.set(py);
