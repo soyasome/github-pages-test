@@ -1,11 +1,10 @@
 // 案6a: 2D MLS-MPM のシェーダー（WGSL）。
 //
 // 単位: 格子 1 マス = 1。粒子の質量は 1、静止時は 1 マスに 4 粒子（基準密度 4）。座標は y が下向き。
-// 1 ステップ = 4 パス:
-//   p2g1       粒子 → 格子: 質量と運動量（APIC の回転成分 C を含む）を周囲 3×3 マスに配る
-//   p2g2       格子から粒子の密度を求め、状態方程式で圧力を出し、その力を格子の運動量に足す
+// 1 ステップ = 3 パス:
+//   p2g        粒子 → 格子: 質量と運動量（APIC の回転成分 C、圧力・粘性の力を含む）を周囲 3×3 マスに配る
 //   gridUpdate 格子の速度 = 運動量 / 質量。重力・指・衝撃・壁を適用し、次のステップ用に 0 に戻す
-//   g2p        格子 → 粒子: 速度と C を集め、粒子を動かす
+//   g2p        格子 → 粒子: 速度・C・密度を集め、粒子を動かす
 //
 // WGSL には浮動小数点の atomicAdd がないため、格子への足し込みは FIXED 倍した整数（固定小数点）で行う。
 // 1 マスの質量は 4〜20、運動量は ±100 程度なので、FIXED = 1e6 でも i32 の範囲（約 ±2147）に十分収まる。
@@ -38,6 +37,8 @@ struct Particle {
 
 const FIXED: f32 = ${FIXED};
 const MASS: f32 = 1.0;
+const VOLUME_FLOOR: f32 = 0.5;
+const DENSITY_RELAX: f32 = 0.05;   // 格子の密度へ寄せる割合（1 ステップあたり）
 
 fn toFixed(v: f32) -> i32 { return i32(round(v * FIXED)); }
 fn fromFixed(v: i32) -> f32 { return f32(v) / FIXED; }
@@ -59,7 +60,7 @@ ${common}
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read_write> grid: array<atomic<i32>>;   // マスごとに 質量, 運動量 x, 運動量 y
-@group(0) @binding(3) var<storage, read_write> gridVel: array<vec2f>;
+@group(0) @binding(3) var<storage, read_write> gridVel: array<vec4f>;  // 速度 x, y, 質量, 未使用
 @group(0) @binding(4) var<storage, read_write> density: array<f32>;
 
 fn cellIndex(c: vec2i) -> u32 {
@@ -67,63 +68,33 @@ fn cellIndex(c: vec2i) -> u32 {
 }
 
 @compute @workgroup_size(${WORKGROUP})
-fn p2g1(@builtin(global_invocation_id) id: vec3u) {
+fn p2g(@builtin(global_invocation_id) id: vec3u) {
     let i = id.x;
     if (i >= P.numParticles) { return; }
     let p = particles[i];
     var w = bsplineWeights(p.pos);   // 実行時の添字で読むので var に置く
     let base = vec2i(floor(p.pos));
-    for (var gx = 0; gx < 3; gx++) {
-        for (var gy = 0; gy < 3; gy++) {
-            let weight = w[gx].x * w[gy].y;
-            let cell = base + vec2i(gx - 1, gy - 1);
-            let cellDist = vec2f(cell) - p.pos + 0.5;
-            let q = p.C * cellDist;
-            let m = weight * MASS;
-            let mom = m * (p.vel + q);
-            let k = cellIndex(cell) * 3u;
-            atomicAdd(&grid[k], toFixed(m));
-            atomicAdd(&grid[k + 1u], toFixed(mom.x));
-            atomicAdd(&grid[k + 2u], toFixed(mom.y));
-        }
-    }
-}
-
-@compute @workgroup_size(${WORKGROUP})
-fn p2g2(@builtin(global_invocation_id) id: vec3u) {
-    let i = id.x;
-    if (i >= P.numParticles) { return; }
-    let p = particles[i];
-    var w = bsplineWeights(p.pos);   // 実行時の添字で読むので var に置く
-    let base = vec2i(floor(p.pos));
-
-    // 周囲の格子の質量から、この粒子の位置の密度を求める
-    var dens = 0.0;
-    for (var gx = 0; gx < 3; gx++) {
-        for (var gy = 0; gy < 3; gy++) {
-            let weight = w[gx].x * w[gy].y;
-            let cell = base + vec2i(gx - 1, gy - 1);
-            dens += fromFixed(atomicLoad(&grid[cellIndex(cell) * 3u])) * weight;
-        }
-    }
-    density[i] = dens;
-    let volume = MASS / max(dens, 1e-4);
 
     // 状態方程式: 密度が基準より高いほど強く押し返す（引っ張りは少しだけ許す）
+    // 密度は前のステップの g2p で求めたもの（1 ステップ遅れるが、パスと atomic 演算を 4 割減らせる）
+    let dens = density[i];
     let r = dens / P.restDensity;
     let pressure = max(-0.1, P.stiffness * (r * r * r * r - 1.0));
     var stress = mat2x2f(-pressure, 0.0, 0.0, -pressure);
-    let strain = p.C + transpose(p.C);
-    stress += P.viscosity * strain;
-    let term = -volume * 4.0 * P.dt * stress;
+    stress += P.viscosity * (p.C + transpose(p.C));
+    // 飛び散った粒子は密度が小さく体積が大きく出るので、体積に上限を設けて力が強くなりすぎないようにする
+    let volume = MASS / max(dens, VOLUME_FLOOR * P.restDensity);
+    // 圧力・粘性の力（運動量の変化）と APIC の回転成分 C をまとめた行列
+    let affine = -volume * 4.0 * P.dt * stress + MASS * p.C;
 
     for (var gx = 0; gx < 3; gx++) {
         for (var gy = 0; gy < 3; gy++) {
             let weight = w[gx].x * w[gy].y;
             let cell = base + vec2i(gx - 1, gy - 1);
             let cellDist = vec2f(cell) - p.pos + 0.5;
-            let mom = (term * weight) * cellDist;
+            let mom = weight * (MASS * p.vel + affine * cellDist);
             let k = cellIndex(cell) * 3u;
+            atomicAdd(&grid[k], toFixed(weight * MASS));
             atomicAdd(&grid[k + 1u], toFixed(mom.x));
             atomicAdd(&grid[k + 2u], toFixed(mom.y));
         }
@@ -167,7 +138,7 @@ fn gridUpdate(@builtin(global_invocation_id) id: vec3u) {
         if (x < 2u || x > gx - 3u) { v.x = 0.0; }
         if (y < 2u || y > gy - 3u) { v.y = 0.0; }
     }
-    gridVel[idx] = v;
+    gridVel[idx] = vec4f(v, m, 0.0);
     atomicStore(&grid[k], 0);
     atomicStore(&grid[k + 1u], 0);
     atomicStore(&grid[k + 2u], 0);
@@ -183,17 +154,24 @@ fn g2p(@builtin(global_invocation_id) id: vec3u) {
 
     var vel = vec2f(0.0);
     var B = mat2x2f(0.0, 0.0, 0.0, 0.0);
+    var dens = 0.0;
     for (var gx = 0; gx < 3; gx++) {
         for (var gy = 0; gy < 3; gy++) {
             let weight = w[gx].x * w[gy].y;
             let cell = base + vec2i(gx - 1, gy - 1);
             let cellDist = vec2f(cell) - p.pos + 0.5;
-            let wv = gridVel[cellIndex(cell)] * weight;
+            let g = gridVel[cellIndex(cell)];
+            let wv = g.xy * weight;
             B += mat2x2f(wv * cellDist.x, wv * cellDist.y);
             vel += wv;
+            dens += g.z * weight;
         }
     }
     p.C = B * 4.0;
+    // 粒子の密度: 速度の発散（C の対角和）で増減させ（連続の式）、格子から集めた密度へ少しずつ寄せて
+    // 誤差がたまらないようにする。格子の密度だけを使うと 1 ステップ遅れになり、圧力が振動してしまう。
+    let div = clamp(P.dt * (p.C[0][0] + p.C[1][1]), -0.5, 0.5);
+    density[i] = mix(density[i] * exp(-div), dens, DENSITY_RELAX);
 
     // 1 ステップで 1 マス以上動かないように速さを抑える（計算が壊れるのを防ぐ）
     let speed = length(vel);
