@@ -134,9 +134,9 @@ fn gridUpdate(@builtin(global_invocation_id) id: vec3u) {
             }
         }
 
-        // 壁: 端の 2 マスでは壁に向かう速度を 0 にする
-        if (x < 2u || x > gx - 3u) { v.x = 0.0; }
-        if (y < 2u || y > gy - 3u) { v.y = 0.0; }
+        // 壁: 水が入れる範囲（粒子の位置 3 〜 格子の大きさ - 4）の外のマスでは、壁に向かう速度を 0 にする
+        if (x < 3u || x > gx - 5u) { v.x = 0.0; }
+        if (y < 3u || y > gy - 5u) { v.y = 0.0; }
     }
     gridVel[idx] = vec4f(v, m, 0.0);
     atomicStore(&grid[k], 0);
@@ -164,7 +164,9 @@ fn g2p(@builtin(global_invocation_id) id: vec3u) {
             let wv = g.xy * weight;
             B += mat2x2f(wv * cellDist.x, wv * cellDist.y);
             vel += wv;
-            dens += g.z * weight;
+            // 壁の中のマスは水で満たされているとみなす（壁ぎわの密度が低く出て、水が支えられずに滑り落ちるのを防ぐ）
+            let inWall = any(cell < vec2i(3)) || any(cell > vec2i(P.gridSize) - 5);
+            dens += select(g.z, max(g.z, P.restDensity), inWall) * weight;
         }
     }
     p.C = B * 4.0;
@@ -187,15 +189,8 @@ fn g2p(@builtin(global_invocation_id) id: vec3u) {
         }
     }
 
-    // 箱の中に収め、壁へ向かう速度を先回りして弱める
+    // 箱の中に収める（壁は格子の境界条件で表す。ここは計算範囲の外に出ないための保険）
     p.pos = clamp(p.pos, vec2f(1.0), P.gridSize - 2.0);
-    let next = p.pos + vel;
-    let wallMin = vec2f(3.0);
-    let wallMax = P.gridSize - 4.0;
-    if (next.x < wallMin.x) { vel.x += wallMin.x - next.x; }
-    if (next.x > wallMax.x) { vel.x += wallMax.x - next.x; }
-    if (next.y < wallMin.y) { vel.y += wallMin.y - next.y; }
-    if (next.y > wallMax.y) { vel.y += wallMax.y - next.y; }
     p.vel = vel;
     particles[i] = p;
 }
