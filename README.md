@@ -10,7 +10,7 @@ GitHub Pages で公開している、制作物・実験用ページの置き場�
 | [`page_opencvjs_demo.html`](page_opencvjs_demo.html) | OpenCV.js によるカメラ映像のリアルタイム画像処理（オリジナル / カートゥーン / グレースケール / 2値化 / Canny エッジ抽出） |
 | [`page_text_processer.html`](page_text_processer.html) | テキスト加工ツール（文字数・行数カウント、連番付与、行ソート、置換、行頭・行末への付与、改行⇔文字列変換） |
 | [`page_sensor_viewer.html`](page_sensor_viewer.html) | スマホのセンサー情報ビューア（傾き・方位・加速度・ジャイロ・位置情報・マイク音量・タッチ・端末情報・バイブ） |
-| [`page_fluid.html`](page_fluid.html) | 液体シミュレーション（① 波紋 / ④ PBF。案を切り替えて表示。本体は `fluid/` 以下） |
+| [`page_fluid.html`](page_fluid.html) | 液体シミュレーション（① 波紋 / ④ PBF / ⑥ MLS-MPM（WebGPU）。案を切り替えて表示。本体は `fluid/` 以下） |
 | `opencv.js` | OpenCV.js 本体（CDN ではなく同梱して読み込み） |
 
 ## ローカルでの確認
@@ -50,6 +50,10 @@ python3 -m http.server 8000
 | `fluid/sims/pbf-solver.js` | ④ PBF の計算本体（DOM に依存しないので Node.js でも動く） |
 | `fluid/sims/shared/grid.js` | 一様格子による近傍探索（粒子法で共用）。マスの大きさは影響半径の半分、粒子をマス順に並べ替えてキャッシュに乗せる |
 | `fluid/sims/shared/kernels.js` | 2 次元の SPH カーネル関数（粒子法で共用） |
+| `fluid/sims/mpm2d.js` | ⑥ MLS-MPM 2D（WebGPU）。バッファの用意、入力の受け渡し、計算と描画の呼び出し |
+| `fluid/sims/mpm2d.wgsl.js` | ⑥ の WGSL シェーダ（計算 4 パス：粒子→格子 ×2、格子の更新、格子→粒子 / 粒子の描画） |
+| `fluid/gpu/device.js` | WebGPU の対応確認、デバイスの作成・破棄、canvas の設定（GPU を使う案で共用） |
+| `fluid/gpu/compute.js` | バッファ・バインドグループ・コンピュートパイプライン作成の補助（GPU を使う案で共用） |
 
 新しいシミュレーションを追加するには:
 
