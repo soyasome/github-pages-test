@@ -7,10 +7,13 @@
 // 格子の大きさは粒子数と canvas の縦横比から決める（水が箱の約 35% を占める）。
 // 作成後に canvas の縦横比が変わったときは、箱はそのままで画面の中央に収めて描く。
 //
-// 粒子数を変えても「同じ水槽を細かく計算する」ように見せるため、格子の高さ gy に合わせて
-//   重力 ∝ 1 / gy    … 底の水圧（= 縮み具合）と最大の速さが粒子数によらず一定になる
-//   ステップ数 ∝ gy  … 水槽を横切るのにかかる実時間が一定になる
-// とする。重力を一定のままにすると、粒子が多いほど水が深くなって底が潰れ、硬さを上げると振動してしまう。
+// 時間刻みと重力の決め方（計算が壊れず、水が縮みすぎないようにする）
+//   - 圧力の波（音）が 1 ステップに進む距離は 1 マスより十分短くないと、圧縮と反発を繰り返して止まらなくなる。
+//     そこで 1 ステップの時間 DT と状態方程式の係数 K_EOS は固定し、音速 c0 = √K_EOS（0.7 マス / ステップ）とする。
+//   - 水が縮む割合は おおよそ（落下の速さ / 音速）² で決まる。「硬さ」= 音速 / 箱の高さを落ちたときの速さ とし、
+//     そうなるように重力を決める（硬さ 1.5 で底が 8% ほど、全体で 4% ほど縮む）。
+//   - 水が箱の高さを落ちきるのが実時間 FALL_TIME 秒になるように、1 フレームのステップ数を決める。
+//     硬さを上げたり粒子を増やしたり（格子が細かくなる）すると、ステップ数が増えて計算が重くなる。
 
 import { isWebGPUSupported, createDevice, destroyDevice, configureCanvas, UNSUPPORTED_MESSAGE } from '../gpu/device.js';
 import { createBuffer, createBindGroupLayout, createBindGroup, createComputePipelines, readBuffer } from '../gpu/compute.js';
@@ -19,32 +22,31 @@ import { computeShader, renderShader, WORKGROUP } from './mpm2d.wgsl.js';
 const FILL_RATIO = 0.35;
 const PER_CELL = 4;             // 静止時の 1 マスあたりの粒子数（= 基準密度）
 const DT = 0.2;                 // 1 ステップの時間（シミュレーション内の単位）
-const REF_GY = 100;             // 重力とステップ数の基準にする格子の高さ
-const BASE_GRAVITY = 0.3;       // 格子の高さが REF_GY のときの重力
-const BASE_STEPS = 6;           // 格子の高さが REF_GY のときの 1 フレームあたりのステップ数
+const K_EOS = 12;               // 状態方程式の係数（音速 = √K_EOS マス / 時間）
+const FALL_TIME = 0.7;          // 水が箱の高さを落ちきるまでの実時間（秒）の目安
 const FRAME = 1 / 60;
 const PARTICLE_FLOATS = 8;      // pos(2) + vel(2) + C(4)
 const PARAMS_SIZE = 80;
 const VIEW_SIZE = 48;
 const SHAKE_THRESHOLD = 12;
 const SHAKE_COOLDOWN = 0.2;
-const SHAKE_IMPULSE = 0.15;
+const SHAKE_IMPULSE = 0.02;
 
 export default {
     description:
         'MLS-MPM（Material Point Method）で、粒子と格子の間で質量と速度をやりとりしながら水の流れを計算します。' +
-        '計算はすべて WebGPU のコンピュートシェーダーで GPU 上で行うので、数万〜数十万粒子を動かせます。' +
+        '計算はすべて WebGPU のコンピュートシェーダーで GPU 上で行うので、数万個の粒子を動かせます。' +
         '指でかき混ぜたり押しのけたりでき、「傾きセンサーを使う」で端末の傾きが重力になります（PC は矢印キー）。',
     context: 'webgpu',
     inputs: ['pointer', 'tilt'],
     unsupportedMessage: UNSUPPORTED_MESSAGE,
     isSupported: isWebGPUSupported,
     params: [
-        { key: 'count', label: '粒子数', type: 'select', options: [10000, 30000, 100000, 300000], value: 30000, reset: true },
+        { key: 'count', label: '粒子数', type: 'select', options: [10000, 20000, 30000, 50000, 100000], value: 20000, reset: true },
         { key: 'speed', label: '時間の進む速さ', type: 'range', min: 0.25, max: 2, step: 0.25, value: 1 },
         { key: 'gravity', label: '重力の強さ', type: 'range', min: 0, max: 2, step: 0.1, value: 1 },
-        { key: 'stiffness', label: '硬さ（圧縮されにくさ）', type: 'range', min: 5, max: 100, step: 5, value: 50 },
-        { key: 'viscosity', label: '粘性', type: 'range', min: 0, max: 1, step: 0.05, value: 0.1 },
+        { key: 'stiffness', label: '硬さ（上げると縮みにくいが計算が重い）', type: 'range', min: 1, max: 3, step: 0.25, value: 1.5 },
+        { key: 'viscosity', label: '粘性', type: 'range', min: 0, max: 1.5, step: 0.05, value: 0.3 },
         {
             key: 'tool', label: '指の操作', type: 'select', value: 'stir',
             options: [{ value: 'stir', label: 'かき混ぜる' }, { value: 'push', label: '押しのける' }],
@@ -118,17 +120,18 @@ class MPM2D {
         this.particleBuffer = createBuffer(device, this.n * PARTICLE_FLOATS * 4, U.STORAGE | U.COPY_SRC | U.COPY_DST,
             damBreak(this.n, gx, gy));
         this.gridBuffer = createBuffer(device, cells * 3 * 4, U.STORAGE);
-        this.gridVelBuffer = createBuffer(device, cells * 2 * 4, U.STORAGE);
-        this.densityBuffer = createBuffer(device, this.n * 4, U.STORAGE | U.COPY_SRC);
+        this.gridVelBuffer = createBuffer(device, cells * 4 * 4, U.STORAGE);
+        this.densityBuffer = createBuffer(device, this.n * 4, U.STORAGE | U.COPY_SRC,
+            new Float32Array(this.n).fill(PER_CELL));
         this.viewBuffer = createBuffer(device, VIEW_SIZE, U.UNIFORM | U.COPY_DST);
 
         device.pushErrorScope('validation');
 
-        // 計算用: 4 つのパスが同じバインディングを共有する
+        // 計算用: 3 つのパスが同じバインディングを共有する
         const computeLayout = createBindGroupLayout(device, [
             { type: 'uniform' }, { type: 'storage' }, { type: 'storage' }, { type: 'storage' }, { type: 'storage' },
         ]);
-        this.pipelines = createComputePipelines(device, computeShader, ['p2g1', 'p2g2', 'gridUpdate', 'g2p'], computeLayout);
+        this.pipelines = createComputePipelines(device, computeShader, ['p2g', 'gridUpdate', 'g2p'], computeLayout);
         this.computeBindGroup = createBindGroup(device, computeLayout, [
             this.paramsBuffer, this.particleBuffer, this.gridBuffer, this.gridVelBuffer, this.densityBuffer,
         ]);
@@ -173,7 +176,12 @@ class MPM2D {
         const frames = Math.floor(this.acc / FRAME);
         this.acc -= frames * FRAME;
         const { gx, gy } = this;
-        const stepsPerFrame = Math.max(1, Math.round(BASE_STEPS * this.p.speed * gy / REF_GY));
+        const vRef = Math.sqrt(K_EOS) / this.p.stiffness;     // 箱の高さを落ちたときの速さ
+        const g = vRef * vRef / (2 * gy) * this.p.gravity;
+        const simPerFall = 2 * gy / vRef;                        // 箱の高さを落ちるのにかかる時間
+        const stepsPerFrame = Math.max(1, Math.ceil(simPerFall / (FALL_TIME * 60 * DT) * this.p.speed));
+        this.stepsPerFrame = stepsPerFrame;   // テスト用に残す
+        this.vRef = vRef;
         const substeps = frames * stepsPerFrame;
         if (substeps === 0) return;
 
@@ -197,13 +205,12 @@ class MPM2D {
         this.shakeCooldown -= dt;
         if (input.shake > SHAKE_THRESHOLD && this.shakeCooldown <= 0) {
             const a = Math.random() * Math.PI * 2;
-            const m = (input.shake - SHAKE_THRESHOLD * 0.5) * SHAKE_IMPULSE;
+            const m = (input.shake - SHAKE_THRESHOLD * 0.5) * SHAKE_IMPULSE * vRef;
             ix = Math.cos(a) * m / substeps;
             iy = Math.sin(a) * m / substeps;
             this.shakeCooldown = SHAKE_COOLDOWN;
         }
 
-        const g = BASE_GRAVITY * this.p.gravity * REF_GY / gy;
         const f = new Float32Array(this.paramsData);
         f.set([
             gx, gy,
@@ -211,7 +218,7 @@ class MPM2D {
             px, py,
             pvx, pvy,
             ix, iy,
-            DT, this.p.stiffness, PER_CELL, this.p.viscosity,
+            DT, K_EOS, PER_CELL, this.p.viscosity,
             this.p.toolSize / 100 * Math.min(gx, gy), mode,
         ]);
         new Uint32Array(this.paramsData)[16] = this.n;
@@ -224,9 +231,7 @@ class MPM2D {
         const particleGroups = Math.ceil(this.n / WORKGROUP);
         const cellGroups = Math.ceil(gx * gy / WORKGROUP);
         for (let s = 0; s < substeps; s++) {
-            pass.setPipeline(this.pipelines.p2g1);
-            pass.dispatchWorkgroups(particleGroups);
-            pass.setPipeline(this.pipelines.p2g2);
+            pass.setPipeline(this.pipelines.p2g);
             pass.dispatchWorkgroups(particleGroups);
             pass.setPipeline(this.pipelines.gridUpdate);
             pass.dispatchWorkgroups(cellGroups);
