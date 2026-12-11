@@ -17,7 +17,7 @@
 
 import { isWebGPUSupported, createDevice, destroyDevice, configureCanvas, UNSUPPORTED_MESSAGE } from '../gpu/device.js';
 import { createBuffer, createBindGroupLayout, createBindGroup, createComputePipelines, readBuffer } from '../gpu/compute.js';
-import { computeShader, renderShader, WORKGROUP } from './mpm2d.wgsl.js';
+import { computeShader, renderShader, liquidShader, compositeShader, WORKGROUP } from './mpm2d.wgsl.js';
 
 const FILL_RATIO = 0.35;
 const PER_CELL = 4;             // 静止時の 1 マスあたりの粒子数（= 基準密度）
@@ -28,6 +28,11 @@ const FRAME = 1 / 60;
 const PARTICLE_FLOATS = 8;      // pos(2) + vel(2) + C(4)
 const PARAMS_SIZE = 80;
 const VIEW_SIZE = 48;
+const COMP_SIZE = 48;
+const FIELD_FORMAT = 'rgba16float';
+const FIELD_SCALE = 0.5;        // 液体の場のテクスチャは画面の半分の解像度
+const SPLAT_RADIUS = 1.5;       // にじみの半径（マス）
+const THRESHOLD = 0.5;          // 静止した水の中の場を 1 として、これを超えたところを水とみなす
 const SHAKE_THRESHOLD = 12;
 const SHAKE_COOLDOWN = 0.2;
 const SHAKE_IMPULSE = 0.02;
@@ -36,7 +41,7 @@ export default {
     description:
         'MLS-MPM（Material Point Method）で、粒子と格子の間で質量と速度をやりとりしながら水の流れを計算します。' +
         '計算はすべて WebGPU のコンピュートシェーダーで GPU 上で行うので、数万個の粒子を動かせます。' +
-        '指でかき混ぜたり押しのけたりでき、「傾きセンサーを使う」で端末の傾きが重力になります（PC は矢印キー）。',
+        '表示は粒子を「にじみ」として重ねて水面を作り、屈折・光の反射・深さによる色・泡を付けています。指でかき混ぜたり押しのけたりでき、「傾きセンサーを使う」で端末の傾きが重力になります（PC は矢印キー）。',
     context: 'webgpu',
     inputs: ['pointer', 'tilt'],
     unsupportedMessage: UNSUPPORTED_MESSAGE,
@@ -53,8 +58,12 @@ export default {
         },
         { key: 'toolSize', label: '指の大きさ（箱の短辺に対する %）', type: 'range', min: 5, max: 25, step: 1, value: 10 },
         {
-            key: 'view', label: '表示', type: 'select', value: 'speed',
-            options: [{ value: 'speed', label: '粒子（速さで色分け）' }, { value: 'density', label: '粒子（密度で色分け）' }],
+            key: 'view', label: '表示', type: 'select', value: 'liquid',
+            options: [
+                { value: 'liquid', label: '液体' },
+                { value: 'speed', label: '粒子（速さで色分け）' },
+                { value: 'density', label: '粒子（密度で色分け）' },
+            ],
         },
     ],
     async create(canvas, ctx, params, host) {
@@ -103,6 +112,10 @@ class MPM2D {
         this.view = { cellPx: 1, offX: 0, offY: 0 };
         this.paramsData = new ArrayBuffer(PARAMS_SIZE);
         this.viewData = new Float32Array(VIEW_SIZE / 4);
+        this.compData = new Float32Array(COMP_SIZE / 4);
+        this.vRef = Math.sqrt(K_EOS) / params.stiffness;
+        this.gravityDir = [0, 1];
+        this.field = null;
     }
 
     async init() {
@@ -152,6 +165,35 @@ class MPM2D {
         this.boxPipeline = pipeline('vsBox', 'fsBox');
         this.renderBindGroup = createBindGroup(device, renderLayout, [this.viewBuffer, this.particleBuffer, this.densityBuffer]);
 
+        // 液体の描画: 粒子を場のテクスチャに足し込み（加算合成）、全画面で水面を合成する
+        const liquidModule = device.createShaderModule({ code: liquidShader });
+        const add = { srcFactor: 'one', dstFactor: 'one', operation: 'add' };
+        this.splatPipeline = device.createRenderPipeline({
+            layout,
+            vertex: { module: liquidModule, entryPoint: 'vsSplat' },
+            fragment: {
+                module: liquidModule, entryPoint: 'fsSplat',
+                targets: [{ format: FIELD_FORMAT, blend: { color: add, alpha: add } }],
+            },
+            primitive: { topology: 'triangle-list' },
+        });
+        this.compLayout = device.createBindGroupLayout({
+            entries: [
+                { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+                { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+                { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+            ],
+        });
+        const compModule = device.createShaderModule({ code: compositeShader });
+        this.compositePipeline = device.createRenderPipeline({
+            layout: device.createPipelineLayout({ bindGroupLayouts: [this.compLayout] }),
+            vertex: { module: compModule, entryPoint: 'vsFull' },
+            fragment: { module: compModule, entryPoint: 'fsComposite', targets: [{ format: this.format }] },
+            primitive: { topology: 'triangle-list' },
+        });
+        this.compBuffer = createBuffer(device, COMP_SIZE, U.UNIFORM | U.COPY_DST);
+        this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+
         const error = await device.popErrorScope();
         if (error) throw new Error(error.message);
     }
@@ -178,6 +220,8 @@ class MPM2D {
         const { gx, gy } = this;
         const vRef = Math.sqrt(K_EOS) / this.p.stiffness;     // 箱の高さを落ちたときの速さ
         const g = vRef * vRef / (2 * gy) * this.p.gravity;
+        const gl = Math.hypot(input.gravity.x, input.gravity.y);
+        if (gl > 0.1) this.gravityDir = [input.gravity.x / gl, input.gravity.y / gl];
         const simPerFall = 2 * gy / vRef;                        // 箱の高さを落ちるのにかかる時間
         const stepsPerFrame = Math.max(1, Math.ceil(simPerFall / (FALL_TIME * 60 * DT) * this.p.speed));
         this.stepsPerFrame = stepsPerFrame;   // テスト用に残す
@@ -249,17 +293,25 @@ class MPM2D {
 
     // 描画先を指定して描く（テストではオフスクリーンのテクスチャに描いて読み戻す）
     renderTo(target) {
+        if (!this.view.width) return;   // まだ大きさが決まっていない
+        if (this.p.view === 'liquid') this.renderLiquid(target);
+        else this.renderParticles(target);
+    }
+
+    writeView(radiusPx, mode) {
         const { width, height, cellPx, offX, offY } = this.view;
-        const r = Math.max(1, cellPx * 0.3);
         this.viewData.set([
             2 * cellPx / width, -2 * cellPx / height,
             2 * offX / width - 1, 1 - 2 * offY / height,
-            2 * r / width, 2 * r / height,
-            this.p.view === 'density' ? 1 : 0, 3, PER_CELL, 0.2,
+            2 * radiusPx / width, 2 * radiusPx / height,
+            mode, this.vRef * 1.3, PER_CELL, 0.2,
             this.gx, this.gy,
         ]);
         this.device.queue.writeBuffer(this.viewBuffer, 0, this.viewData);
+    }
 
+    renderParticles(target) {
+        this.writeView(Math.max(1, this.view.cellPx * 0.3), this.p.view === 'density' ? 1 : 0);
         const encoder = this.device.createCommandEncoder();
         const pass = encoder.beginRenderPass({
             colorAttachments: [{
@@ -275,6 +327,71 @@ class MPM2D {
         pass.setPipeline(this.particlePipeline);
         pass.draw(6, this.n);
         pass.end();
+        this.device.queue.submit([encoder.finish()]);
+    }
+
+    // 場のテクスチャを画面の大きさに合わせて用意する
+    ensureField() {
+        const w = Math.max(1, Math.ceil(this.view.width * FIELD_SCALE));
+        const h = Math.max(1, Math.ceil(this.view.height * FIELD_SCALE));
+        if (this.field && this.field.width === w && this.field.height === h) return;
+        if (this.field) this.field.destroy();
+        this.field = this.device.createTexture({
+            size: [w, h], format: FIELD_FORMAT,
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+        this.fieldView = this.field.createView();
+        this.compBindGroup = this.device.createBindGroup({
+            layout: this.compLayout,
+            entries: [
+                { binding: 0, resource: { buffer: this.compBuffer } },
+                { binding: 1, resource: this.fieldView },
+                { binding: 2, resource: this.sampler },
+            ],
+        });
+    }
+
+    renderLiquid(target) {
+        const { width, height, cellPx, offX, offY } = this.view;
+        this.ensureField();
+        this.writeView(SPLAT_RADIUS * cellPx, 0);
+        this.compData.set([
+            offX / width, offY / height,
+            this.gx * cellPx / width, this.gy * cellPx / height,
+            this.gx, this.gy,
+            this.gravityDir[0], this.gravityDir[1],
+            1 / this.field.width, 1 / this.field.height,
+            THRESHOLD,
+            PER_CELL * Math.PI * SPLAT_RADIUS * SPLAT_RADIUS / 4,   // (1 - r²)³ を面積分した値 × 粒子の密度
+        ]);
+        this.device.queue.writeBuffer(this.compBuffer, 0, this.compData);
+
+        const encoder = this.device.createCommandEncoder();
+        const splat = encoder.beginRenderPass({
+            colorAttachments: [{
+                view: this.fieldView,
+                clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                loadOp: 'clear',
+                storeOp: 'store',
+            }],
+        });
+        splat.setBindGroup(0, this.renderBindGroup);
+        splat.setPipeline(this.splatPipeline);
+        splat.draw(6, this.n);
+        splat.end();
+
+        const comp = encoder.beginRenderPass({
+            colorAttachments: [{
+                view: target,
+                clearValue: { r: 0.024, g: 0.031, b: 0.043, a: 1 },
+                loadOp: 'clear',
+                storeOp: 'store',
+            }],
+        });
+        comp.setBindGroup(0, this.compBindGroup);
+        comp.setPipeline(this.compositePipeline);
+        comp.draw(3);
+        comp.end();
         this.device.queue.submit([encoder.finish()]);
     }
 

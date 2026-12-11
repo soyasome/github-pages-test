@@ -51,7 +51,7 @@ python3 -m http.server 8000
 | `fluid/sims/shared/grid.js` | 一様格子による近傍探索（粒子法で共用）。マスの大きさは影響半径の半分、粒子をマス順に並べ替えてキャッシュに乗せる |
 | `fluid/sims/shared/kernels.js` | 2 次元の SPH カーネル関数（粒子法で共用） |
 | `fluid/sims/mpm2d.js` | ⑥ MLS-MPM 2D（WebGPU）。バッファの用意、入力の受け渡し、計算と描画の呼び出し |
-| `fluid/sims/mpm2d.wgsl.js` | ⑥ の WGSL シェーダ（計算 3 パス：粒子→格子、格子の更新、格子→粒子 / 粒子の描画） |
+| `fluid/sims/mpm2d.wgsl.js` | ⑥ の WGSL シェーダ（計算 3 パス：粒子→格子、格子の更新、格子→粒子 / 描画：粒子、液体（にじみの足し込み → 水面の合成）） |
 | `fluid/gpu/device.js` | WebGPU の対応確認、デバイスの作成・破棄、canvas の設定（GPU を使う案で共用） |
 | `fluid/gpu/compute.js` | バッファ・バインドグループ・コンピュートパイプライン作成の補助（GPU を使う案で共用） |
 
