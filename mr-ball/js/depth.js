@@ -3,6 +3,9 @@
 //  - CGの材質に「現実の物より奥なら消す」処理を足す
 import * as THREE from 'three';
 
+export const FULL_QUALITY = 16; // 一番良い測定の点数。1m以内を正面から測ったとき
+const LOW_QUALITY = 1;          // 一番悪い測定の点数。0にすると、遠くの場所がいつまでも記録されない
+const SPAN = 3;                 // 面の傾きを調べるとき、何画素離れた所と比べるか。近すぎるとノイズを傾きと間違える
 const NO_DATA = 100; // 距離が取れなかった画素の代用値[m]。十分遠い値なのでCGは隠れない
 
 export class DepthCamera {
@@ -11,6 +14,7 @@ export class DepthCamera {
     this.width = 0;
     this.height = 0;
     this.meters = null;                      // 距離[m]の配列（行ごと）。0はデータなし
+    this.quality = null;                     // 各画素の測定の良さ（LOW_QUALITY〜FULL_QUALITY）
     this.depthFromClip = new THREE.Matrix4(); // クリップ座標 → 距離画像の座標(0〜1)
     this.viewProjection = new THREE.Matrix4();
     this.uniforms = {                        // 全材質で共有するシェーダー変数
@@ -60,6 +64,8 @@ export class DepthCamera {
       .fromArray(view.projectionMatrix)
       .multiply(new THREE.Matrix4().fromArray(view.transform.inverse.matrix));
 
+    this.#updateQuality(view.projectionMatrix);
+
     // シェーダーの gl_FragCoord は左下が原点なので、上下を反転してから D を掛ける
     const e = D.elements;
     this.uniforms.uDepthFromScreen.value.set(
@@ -71,10 +77,39 @@ export class DepthCamera {
     this.ready = true;
   }
 
+  // 各画素の測定がどれだけ信用できるかを点数にする。近いほど、面を正面から見ているほど高い
+  #updateQuality(P) {
+    const { width, height, meters, quality } = this;
+    // 視線の傾き(x, y) → 距離画像の座標(u, v) の関係 u = a*x + b*y + c, v = d*x + e*y + f を求める
+    const m = this.depthFromClip.elements;
+    const a = m[0] * P[0], b = m[4] * P[5], c = m[12] - m[0] * P[8] - m[4] * P[9];
+    const d = m[1] * P[0], e = m[5] * P[5], f = m[13] - m[1] * P[8] - m[5] * P[9];
+    const det = a * e - b * d;
+    const ku = width / (2 * SPAN), kv = height / (2 * SPAN);
+    for (let row = 0, i = 0; row < height; row++) for (let col = 0; col < width; col++, i++) {
+      quality[i] = LOW_QUALITY;
+      const z = meters[i];
+      if (!(z > 0) || col < SPAN || row < SPAN || col >= width - SPAN || row >= height - SPAN) continue;
+      const l = meters[i - SPAN], r = meters[i + SPAN], t = meters[i - SPAN * width], o = meters[i + SPAN * width];
+      if (!(l > 0 && r > 0 && t > 0 && o > 0)) continue;
+      // 平面では「距離の逆数」が画像の中で直線的に変わる。その変化の速さから面の向きが分かる
+      const gu = (1 / r - 1 / l) * ku, gv = (1 / o - 1 / t) * kv;
+      const nx = gu * a + gv * d, ny = gu * b + gv * e;
+      const u = (col + 0.5) / width - c, v = (row + 0.5) / height - f;
+      const x = (u * e - v * b) / det, y = (v * a - u * d) / det;
+      const nz = nx * x + ny * y - 1 / z;
+      // facing: 1 = 正面から、0 = 真横から見ている。物の輪郭も傾いて見えるので低くなる
+      const facing = 1 / (z * Math.sqrt((nx * nx + ny * ny + nz * nz) * (x * x + y * y + 1)));
+      const near = Math.min(1, 1 / (z * z)); // 誤差は遠いほど急に増えるので、距離の2乗で下げる
+      quality[i] = Math.max(LOW_QUALITY, Math.round(FULL_QUALITY * near * facing));
+    }
+  }
+
   #allocate(width, height) {
     this.width = width;
     this.height = height;
     this.meters = new Float32Array(width * height);
+    this.quality = new Uint8Array(width * height);
     this.texture?.dispose();
     this.texture = new THREE.DataTexture(
       new Float32Array(width * height), width, height, THREE.RedFormat, THREE.FloatType);

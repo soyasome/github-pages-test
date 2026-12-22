@@ -2,20 +2,22 @@
 // 表面の外側（空気）はプラス、内側（物の中）はマイナス。TSDFと呼ばれる方式。
 // 距離画像を何枚も平均するので、1枚ごとのノイズが減り、画面の外に出た場所も覚えていられる。
 import * as THREE from 'three';
+import { FULL_QUALITY } from './depth.js';
 
 const VOXEL = 0.05;                // 1マスの大きさ[m]
 const NX = 256, NY = 64, NZ = 256; // マスの数。12.8m × 3.2m × 12.8m の範囲になる（メモリ約21MB）
 const TRUNC = 0.2;                 // 記録する距離の上限[m]。これより遠い所は「空気」とだけ分かればよい
 const MAX_RANGE = 4;               // これより遠い距離は誤差が大きいので使わない[m]
-const MAX_WEIGHT = 12;             // 平均に使う回数の上限。小さいほど、動かした物に早く追従する
-const MIN_WEIGHT = 2;              // この回数以上観測したマスだけ信用する
+// マスの信頼度は、測定の点数（depth.js の quality）を足したもの。近くて正面からの測定ほど早くたまる
+const MAX_WEIGHT = 12 * FULL_QUALITY;    // 信頼度の上限。一番良い測定12回分。小さいほど、動かした物に早く追従する
+const MIN_WEIGHT = 5;                    // これ以上のマスだけ使う。悪い測定は5回重ねないと使わない。良い測定なら1回で届く
 const SLICES = 8;                  // 全体の更新を何フレームに分けるか
 export const CHUNK = 16;           // 3Dモデルを作り直す単位。16×16マス（80cm角）の柱
 
 export class RoomField {
   constructor() {
     this.sdf = new Float32Array(NX * NY * NZ);
-    this.weight = new Uint8Array(NX * NY * NZ);
+    this.weight = new Uint8Array(NX * NY * NZ); // 信頼度。0は未観測
     // 原点は最初に見つけた面。机でも床でも収まるよう、下に1.4m、上に1.8mとる
     this.min = new THREE.Vector3(-NX * VOXEL / 2, -1.4, -NZ * VOXEL / 2);
     this.slice = 0;
@@ -37,7 +39,7 @@ export class RoomField {
   // 今の距離画像で地図の1/8を更新する。rootMatrix: 地図の座標 → WebXRの座標
   integrate(depth, rootMatrix) {
     if (!depth.ready) return;
-    const { width, height, meters } = depth;
+    const { width, height, meters, quality } = depth;
     // マスの位置 → 距離画像の座標、を1つの行列にまとめる。割り算前の w がカメラからの距離になる
     const m = new THREE.Matrix4()
       .multiplyMatrices(depth.depthFromClip, depth.viewProjection)
@@ -61,13 +63,19 @@ export class RoomField {
           if (w < 0.15 || w > MAX_RANGE) continue;
           const col = u / w * width, row = v / w * height;
           if (!(col >= 0 && col < width && row >= 0 && row < height)) continue;
-          const d = meters[(row | 0) * width + (col | 0)];
+          const pixel = (row | 0) * width + (col | 0);
+          const d = meters[pixel];
           if (d <= 0) continue;
           const s = d - w;           // 現実の表面までの残り距離
           if (s < -TRUNC) continue;  // 表面のずっと裏側は見えていないので、何も分からない
-          const n = this.weight[i];
-          this.sdf[i] += (Math.min(s, TRUNC) - this.sdf[i]) / (n + 1);
-          if (n < MAX_WEIGHT) this.weight[i] = n + 1;
+          const old = this.sdf[i], q = quality[pixel];
+          let n = this.weight[i];
+          // 「面がある」という記録と「空気」という測定、またはその逆。物が動いたらしいので、
+          // 古い記録の信頼度を半分にする。1回だけの測定ミスなら半分で済み、続けば急速に入れ替わる
+          const removed = old < 0.05 && s >= TRUNC, appeared = old > TRUNC * 0.75 && s < 0.05;
+          if ((removed || appeared) && n > MIN_WEIGHT) n = Math.max(n >> 1, MIN_WEIGHT);
+          this.sdf[i] = old + (Math.min(s, TRUNC) - old) * q / (n + q); // 点数の重みを付けた平均
+          this.weight[i] = Math.min(n + q, MAX_WEIGHT);
           touched = true;
         }
         if (touched) {
