@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>MRボール転がし</title>
+<style>
+:root{--ink:#1c2430;--floor:#f3b73b;--wall:#fff6e3;--ball:#e4472b}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font:16px/1.7 "Noto Sans JP",system-ui,sans-serif;color:var(--ink);background:var(--wall)}
+canvas{display:block}
+[hidden]{display:none!important}
+
+/* 開始画面 */
+#home{min-height:100%;display:flex;flex-direction:column;padding:max(28px,env(safe-area-inset-top)) 22px 28px;max-width:560px;margin:auto}
+#home>a{color:inherit;font-size:14px;padding:8px 0;align-self:flex-start}
+#home h1{font-size:36px;line-height:1.2;margin:0 0 8px}
+#home p{margin:0 0 12px}
+#home svg{width:100%;height:auto;margin:12px 0 20px;border-radius:18px}
+#home ul{margin:0 0 20px;padding-left:1.2em}
+#start{font-family:inherit;font-size:18px;font-weight:700;min-height:58px;border:0;border-radius:14px;background:var(--ball);color:#fff}
+#start:disabled{background:#b9b2a4}
+#start:focus-visible,#hud button:focus-visible{outline:3px solid #1b6fd8;outline-offset:3px}
+#message{min-height:1.7em;margin-top:12px;font-weight:600}
+
+/* AR中の画面 */
+#hud{position:fixed;inset:0;touch-action:none;user-select:none;-webkit-user-select:none;color:#fff}
+#hint{position:absolute;top:calc(env(safe-area-inset-top) + 18px);left:16px;right:16px;text-align:center;pointer-events:none}
+#hint span{display:inline-block;background:#1c2430d9;padding:8px 16px;border-radius:12px}
+#status{position:absolute;top:calc(env(safe-area-inset-top) + 76px);left:16px;right:16px;text-align:center;font-size:13px;text-shadow:0 1px 3px #000;pointer-events:none}
+#bar{position:absolute;bottom:calc(env(safe-area-inset-bottom) + 18px);left:12px;right:12px;display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+#bar button{font-family:inherit;font-size:14px;font-weight:600;line-height:1.25;min-height:54px;border:0;border-radius:12px;background:#fffffff0;color:var(--ink)}
+#bar button[aria-pressed=true]{background:var(--floor)}
+</style>
+<script type="importmap">
+{"imports":{"three":"./mr-ball/vendor/three.module.min.js"}}
+</script>
+</head>
+<body>
+<main id="home">
+  <a href="index.html">← トップへ戻る</a>
+  <h1>MRボール転がし</h1>
+  <p>本物の机で跳ねて、家具の裏に隠れるボール。</p>
+  <svg viewBox="0 0 520 260" role="img" aria-label="机の上で跳ねるボールと、机の裏に隠れたボール">
+    <rect width="520" height="260" fill="#ffe3a6"/><rect y="190" width="520" height="70" fill="#f3b73b"/>
+    <circle cx="352" cy="176" r="27" fill="#2b7de4"/>
+    <path d="M150 104h230v18H150zM164 122h16v98h-16zM350 122h16v98h-16z" fill="#7a4a24"/>
+    <path d="M70 62q55-44 98 28q34-62 76-4" fill="none" stroke="#1c2430" stroke-width="3" stroke-dasharray="2 9" stroke-linecap="round"/>
+    <circle cx="256" cy="78" r="26" fill="#e4472b"/><path d="M233 68q23 14 46 0" fill="none" stroke="#fff" stroke-width="5"/>
+    <circle cx="442" cy="214" r="24" fill="#1f9d63"/><path d="M420 206q22 14 44 0" fill="none" stroke="#fff" stroke-width="5"/>
+  </svg>
+  <ul>
+    <li>最初に、床や机をゆっくり映してください</li>
+    <li>画面をタップ、または上にはじくとボールを投げます</li>
+    <li>周りの人や物にぶつからないよう注意してください</li>
+  </ul>
+  <button id="start" disabled>確認中…</button>
+  <div id="message" role="status"></div>
+</main>
+
+<div id="hud" hidden>
+  <div id="hint"><span></span></div>
+  <div id="status"></div>
+  <div id="bar">
+    <button id="drop">目印に<br>落とす</button>
+    <button id="depth" aria-pressed="false">距離を<br>見る</button>
+    <button id="clear">全部<br>消す</button>
+    <button id="exit">終了</button>
+  </div>
+</div>
+<script type="module" src="./mr-ball/js/main.js"></script>
+</body>
+</html>

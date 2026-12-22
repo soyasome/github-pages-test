@@ -1,0 +1,122 @@
+// 部屋の立体地図。空間を5cm角のマスに区切り、各マスに「一番近い表面までの距離」を記録する。
+// 表面の外側（空気）はプラス、内側（物の中）はマイナス。TSDFと呼ばれる方式。
+// 距離画像を何枚も平均するので、1枚ごとのノイズが減り、画面の外に出た場所も覚えていられる。
+import * as THREE from 'three';
+
+const VOXEL = 0.05;                // 1マスの大きさ[m]
+const NX = 128, NY = 64, NZ = 128; // マスの数。6.4m × 3.2m × 6.4m の範囲になる
+const TRUNC = 0.2;                 // 記録する距離の上限[m]。これより遠い所は「空気」とだけ分かればよい
+const MAX_RANGE = 4;               // これより遠い距離は誤差が大きいので使わない[m]
+const MAX_WEIGHT = 12;             // 平均に使う回数の上限。小さいほど、動かした物に早く追従する
+const MIN_WEIGHT = 2;              // この回数以上観測したマスだけ信用する
+const SLICES = 8;                  // 全体の更新を何フレームに分けるか
+
+export class RoomField {
+  constructor() {
+    this.sdf = new Float32Array(NX * NY * NZ);
+    this.weight = new Uint8Array(NX * NY * NZ);
+    // 原点は最初に見つけた面。机でも床でも収まるよう、下に1.4m、上に1.8mとる
+    this.min = new THREE.Vector3(-NX * VOXEL / 2, -1.4, -NZ * VOXEL / 2);
+    this.slice = 0;
+    this.clear();
+  }
+
+  clear() {
+    this.sdf.fill(TRUNC);
+    this.weight.fill(0);
+  }
+
+  // 今の距離画像で地図の1/8を更新する。rootMatrix: 地図の座標 → WebXRの座標
+  integrate(depth, rootMatrix) {
+    if (!depth.ready) return;
+    const { width, height, meters } = depth;
+    // マスの位置 → 距離画像の座標、を1つの行列にまとめる。割り算前の w がカメラからの距離になる
+    const m = new THREE.Matrix4()
+      .multiplyMatrices(depth.depthFromClip, depth.viewProjection)
+      .multiply(rootMatrix).elements;
+
+    const x0 = Math.floor(NX * this.slice / SLICES), x1 = Math.floor(NX * (this.slice + 1) / SLICES);
+    this.slice = (this.slice + 1) % SLICES;
+    const du = m[4] * VOXEL, dv = m[5] * VOXEL, dw = m[7] * VOXEL; // yが1マス進んだときの増分
+    const y = this.min.y + VOXEL / 2;
+
+    for (let ix = x0; ix < x1; ix++) {
+      const x = this.min.x + (ix + 0.5) * VOXEL;
+      for (let iz = 0; iz < NZ; iz++) {
+        const z = this.min.z + (iz + 0.5) * VOXEL;
+        let u = m[0] * x + m[4] * y + m[8] * z + m[12];
+        let v = m[1] * x + m[5] * y + m[9] * z + m[13];
+        let w = m[3] * x + m[7] * y + m[11] * z + m[15];
+        let i = (ix * NZ + iz) * NY;
+        for (let iy = 0; iy < NY; iy++, i++, u += du, v += dv, w += dw) {
+          if (w < 0.15 || w > MAX_RANGE) continue;
+          const col = u / w * width, row = v / w * height;
+          if (!(col >= 0 && col < width && row >= 0 && row < height)) continue;
+          const d = meters[(row | 0) * width + (col | 0)];
+          if (d <= 0) continue;
+          const s = d - w;           // 現実の表面までの残り距離
+          if (s < -TRUNC) continue;  // 表面のずっと裏側は見えていないので、何も分からない
+          const n = this.weight[i];
+          this.sdf[i] += (Math.min(s, TRUNC) - this.sdf[i]) / (n + 1);
+          if (n < MAX_WEIGHT) this.weight[i] = n + 1;
+        }
+      }
+    }
+  }
+
+  // 位置(x,y,z)の値を周囲8マスから補間する。まだ観測していない場所なら null
+  sample(x, y, z) {
+    const fx = (x - this.min.x) / VOXEL - 0.5;
+    const fy = (y - this.min.y) / VOXEL - 0.5;
+    const fz = (z - this.min.z) / VOXEL - 0.5;
+    const ix = Math.floor(fx), iy = Math.floor(fy), iz = Math.floor(fz);
+    if (ix < 0 || iy < 0 || iz < 0 || ix >= NX - 1 || iy >= NY - 1 || iz >= NZ - 1) return null;
+    const tx = fx - ix, ty = fy - iy, tz = fz - iz;
+    let sum = 0, total = 0;
+    for (let c = 0; c < 8; c++) {
+      const cx = c & 1, cy = (c >> 1) & 1, cz = c >> 2;
+      const i = ((ix + cx) * NZ + iz + cz) * NY + iy + cy;
+      if (this.weight[i] < MIN_WEIGHT) continue;
+      const k = (cx ? tx : 1 - tx) * (cy ? ty : 1 - ty) * (cz ? tz : 1 - tz);
+      sum += this.sdf[i] * k;
+      total += k;
+    }
+    return total > 0.5 ? sum / total : null;
+  }
+
+  // 近くに表面があれば、そこまでの距離を返し、normal に表面の向きを入れる。なければ null
+  surface(p, normal) {
+    const s = this.sample(p.x, p.y, p.z);
+    if (s === null || s > TRUNC * 0.9) return null;
+    // 値が最も増える向き（勾配）が、表面から離れる向き
+    const h = VOXEL;
+    const g = (x, y, z) => this.sample(x, y, z) ?? s;
+    normal.set(
+      g(p.x + h, p.y, p.z) - g(p.x - h, p.y, p.z),
+      g(p.x, p.y + h, p.z) - g(p.x, p.y - h, p.z),
+      g(p.x, p.y, p.z + h) - g(p.x, p.y, p.z - h)).divideScalar(2 * h);
+    const len = normal.length();
+    if (len < 0.3) return null;
+    normal.divideScalar(len);
+    // 記録したのは視線方向の距離で、斜めから見た面では実際より長い。勾配の大きさで割ると補正できる
+    return s / THREE.MathUtils.clamp(len, 0.7, 4);
+  }
+
+  // その場所が「空気だと観測済み」か
+  isFree(x, y, z) {
+    const s = this.sample(x, y, z);
+    return s !== null && s > TRUNC * 0.9;
+  }
+
+  // 真下にある表面の高さ。見つからなければ null
+  heightBelow(p, maxDrop = 1.6) {
+    for (let y = p.y; y > p.y - maxDrop; y -= VOXEL * 0.8) {
+      const s = this.sample(p.x, y, p.z);
+      if (s !== null && s < 0.03) {
+        const s2 = this.sample(p.x, y + 0.04, p.z) ?? s + 0.04;
+        return y - s * 0.04 / Math.max(s2 - s, 0.01); // 値が0になる高さを直線で推定
+      }
+    }
+    return null;
+  }
+}
