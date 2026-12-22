@@ -4,6 +4,10 @@ import { XREstimatedLight } from '../vendor/XREstimatedLight.js';
 import { DepthCamera } from './depth.js';
 import { RoomField } from './roomfield.js';
 import { Balls } from './balls.js';
+import { PhotoStore } from './photos.js';
+import { RoomOverlay } from './roommesh.js';
+import { RoomViewer } from './viewer.js';
+import { Stats } from './stats.js';
 
 const $ = (id) => document.getElementById(id);
 const hintText = $('hint').firstElementChild;
@@ -35,10 +39,14 @@ const root = new THREE.Group();         // 地図とボールの置き場。ア�
 root.matrixAutoUpdate = false;
 scene.add(root);
 const balls = new Balls(root, depth, field);
+const photos = new PhotoStore(renderer); // 地図に色を付けるための写真
+const overlay = new RoomOverlay(root, field, photos);
+const viewer = new RoomViewer($('stage'));
+const stats = new Stats();
 
 const reticle = new THREE.Mesh(         // 床や机の上に出る輪の目印
   new THREE.RingGeometry(0.055, 0.07, 40).rotateX(-Math.PI / 2),
-  depth.addOcclusion(new THREE.MeshBasicMaterial({ color: '#fff', depthWrite: false })));
+  depth.addOcclusion(new THREE.MeshBasicMaterial({ color: '#fff', depthTest: false, depthWrite: false })));
 reticle.matrixAutoUpdate = false;
 reticle.visible = false;
 scene.add(reticle);
@@ -75,8 +83,8 @@ $('start').addEventListener('click', async () => {
   try {
     session = await navigator.xr.requestSession('immersive-ar', {
       requiredFeatures: ['hit-test', 'dom-overlay'],
-      optionalFeatures: ['anchors', 'depth-sensing', 'plane-detection', 'light-estimation'],
-      domOverlay: { root: $('hud') },
+      optionalFeatures: ['anchors', 'depth-sensing', 'plane-detection', 'light-estimation', 'camera-access'],
+      domOverlay: { root: $('overlay') },
       depthSensing: {
         usagePreference: ['cpu-optimized'],                 // 当たり判定に使うのでJavaScriptで読める形式
         dataFormatPreference: ['luminance-alpha', 'float32'],
@@ -107,23 +115,42 @@ function resetPlay() {
   balls.floorY = null;
   balls.planes = [];
   field.clear();
+  photos.clear();
+  overlay.clear();
+  updateMapButton();
+  stats.reset();
+  stats.text = '';
   depth.reset();
   reticle.visible = false;
   setDepthView(false);
 }
 
-function onEnd() {
+function onEnd() {                       // ARが終わったとき（失敗したときも）
   renderer.setAnimationLoop(null);
   session = null;
-  resetPlay();
+  hitSource = null;
+  started = false;
+  balls.clear();
+  depth.reset();
+  // 地図と写真は、次にARを始めるまで残す
+  $('review').hidden = field.empty;
   $('home').hidden = false;
   $('hud').hidden = true;
+  viewerLoop();                          // 3D画面を開いたまま終わったら、描画を引き継ぐ
   renderer.domElement.hidden = true;
 }
 
 // ---- 毎フレームの処理 ----
 function onFrame(time, frame) {
   if (!frame || !session) return;
+  if (viewer.isOpen || viewerBusy) {     // 3D画面の間は、ARの処理を止めて地図を固定する
+    lastTime = 0;
+    stats.reset();
+    renderer.clear();
+    viewer.render();
+    return;
+  }
+  stats.begin(time);
   const dt = lastTime ? (time - lastTime) / 1000 : 0;
   lastTime = time;
   const space = renderer.xr.getReferenceSpace();
@@ -131,20 +158,25 @@ function onFrame(time, frame) {
 
   if (pose) {
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
-    depth.update(frame, pose.views[0], size);
+    stats.measure('距離', () => depth.update(frame, pose.views[0], size));
     updateAnchor(frame, space);
     updateHit(frame, space);
     if (started) {
-      field.integrate(depth, root.matrix);
+      stats.measure('地図', () => field.integrate(depth, root.matrix));
+      stats.measure('写真', () => photos.update(time, pose.views[0], depth, root.matrix));
       updatePlanes(frame, space);
     }
   } else {
     depth.reset();
     reticle.visible = false;
   }
-  if (started) balls.update(dt);
+  if (started) {
+    stats.measure('ボール', () => balls.update(dt));
+    stats.measure('重畳', () => overlay.update());
+  }
   updateText(!!pose);
-  renderer.render(scene, camera);
+  stats.measure('描画', () => renderer.render(scene, camera));
+  stats.end();
 }
 
 // 画面中央の先にある水平な面を調べる
@@ -214,12 +246,14 @@ function updateText(tracking) {
   else if (!balls.count) hint = 'タップか、上にはじいてボールを投げる';
   if (hintText.textContent !== hint) hintText.textContent = hint;
   hintText.hidden = !hint;
-  const status = depth.ready ? '距離：取得中（物に隠れる・ぶつかる）' : '距離：未取得（平らな面だけで跳ねます）';
+  const status = (depth.ready ? '距離：取得中' : '距離：未取得（平らな面だけで跳ねます）')
+    + (photos.available ? `｜写真 ${photos.list.length}枚` : started ? '｜写真：カメラ画像なし' : '')
+    + `\n${stats.text}`;
   if ($('status').textContent !== status) $('status').textContent = status;
 }
 
 // ---- 操作 ----
-$('hud').addEventListener('beforexrselect', (e) => e.preventDefault());
+$('overlay').addEventListener('beforexrselect', (e) => e.preventDefault());
 let press = null;
 $('hud').addEventListener('pointerdown', (e) => {
   if (e.target.closest('button')) return;
@@ -261,5 +295,91 @@ function setDepthView(on) {
   $('depth').setAttribute('aria-pressed', on);
 }
 
+// 地図の重ね表示を、切 → 形 → 写真 → 切 と切り替える
+const MAP_MODES = { off: '切', shape: '形', photo: '写真の色' };
+$('map').addEventListener('click', () => {
+  const order = photos.list.length ? ['off', 'shape', 'photo'] : ['off', 'shape'];
+  overlay.setMode(order[(order.indexOf(overlay.mode) + 1) % order.length]);
+  updateMapButton();
+});
+function updateMapButton() {
+  $('map').querySelector('b').textContent = MAP_MODES[overlay.mode];
+  $('map').setAttribute('aria-pressed', overlay.mode !== 'off');
+}
+
+// ---- 記録した部屋の3D画面 ----
+let viewerBusy = false;                 // モデルを作っている途中か
+$('model').addEventListener('click', openViewer);
+$('review').addEventListener('click', openViewer);
+
+async function openViewer() {
+  if (viewerBusy || viewer.isOpen) return;
+  viewerBusy = true;
+  $('viewer').hidden = false;
+  $('info').textContent = '3Dモデルを作っています…';
+  setToolsEnabled(false);
+  try {
+    const info = await viewer.open(field, photos);
+    $('info').textContent = info ?? 'まだ記録がありません。床や机を映してから開いてください';
+    if (info) { setToolsEnabled(true); showViewerMode(viewer.mode); }
+  } catch (e) {
+    console.error(e);
+    $('info').textContent = `3Dモデルを作れませんでした（${e.message}）`;
+  }
+  viewerBusy = false;
+  viewerLoop();
+}
+
+// ARの外では、自分で繰り返し描く。AR中は onFrame から描く
+function viewerLoop() {
+  if (!viewer.isOpen || session) return;
+  viewer.render();
+  requestAnimationFrame(viewerLoop);
+}
+
+function setToolsEnabled(on) {
+  for (const b of $('tools').children) if (b.id !== 'close') b.disabled = !on;
+}
+
+function showViewerMode(mode) {
+  viewer.setMode(mode);
+  for (const b of $('tools').querySelectorAll('[data-mode]')) {
+    b.setAttribute('aria-pressed', b.dataset.mode === mode);
+    if (b.dataset.mode === 'photo') b.disabled = !viewer.hasPhoto;
+  }
+}
+$('tools').addEventListener('click', (e) => {
+  const mode = e.target.closest('[data-mode]')?.dataset.mode;
+  if (mode) showViewerMode(mode);
+});
+
+$('close').addEventListener('click', () => {
+  if (viewerBusy) return;
+  viewer.close();
+  $('viewer').hidden = true;
+});
+
+$('save').addEventListener('click', async () => {
+  const info = $('info').textContent;
+  setToolsEnabled(false);
+  $('info').textContent = 'ファイルを作っています…';
+  try {
+    if (session) await session.end();   // ファイルの保存はAR中にはできないことがあるので、先に終了する
+    const blob = await viewer.exportGlb();
+    const t = new Date(), two = (n) => String(n).padStart(2, '0');
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `room-${t.getFullYear()}${two(t.getMonth() + 1)}${two(t.getDate())}-${two(t.getHours())}${two(t.getMinutes())}.glb`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    $('info').textContent = `${info}\n保存しました：${link.download}（${(blob.size / 1e6).toFixed(1)}MB）`;
+  } catch (e) {
+    console.error(e);
+    $('info').textContent = `${info}\n保存できませんでした（${e.message}）`;
+  }
+  setToolsEnabled(true);
+  showViewerMode(viewer.mode);
+});
+
 // ?debug を付けて開いたときだけ、内部の状態をコンソールから見られるようにする
-if (new URLSearchParams(location.search).has('debug')) window.mr = { balls, field, depth, root, scene, renderer };
+if (new URLSearchParams(location.search).has('debug')) window.mr = { photos, overlay, viewer, stats, balls, field, depth, root, scene, renderer };

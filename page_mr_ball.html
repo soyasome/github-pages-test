@@ -20,18 +20,28 @@ canvas{display:block}
 #home svg{width:100%;height:auto;margin:12px 0 20px;border-radius:18px}
 #home ul{margin:0 0 20px;padding-left:1.2em}
 #start{font-family:inherit;font-size:18px;font-weight:700;min-height:58px;border:0;border-radius:14px;background:var(--ball);color:#fff}
+#review{font-family:inherit;font-size:16px;font-weight:600;min-height:52px;margin-top:12px;border:2px solid var(--ink);border-radius:14px;background:none;color:var(--ink)}
 #start:disabled{background:#b9b2a4}
-#start:focus-visible,#hud button:focus-visible{outline:3px solid #1b6fd8;outline-offset:3px}
+button:focus-visible{outline:3px solid #1b6fd8;outline-offset:3px}
 #message{min-height:1.7em;margin-top:12px;font-weight:600}
 
 /* AR中の画面 */
 #hud{position:fixed;inset:0;touch-action:none;user-select:none;-webkit-user-select:none;color:#fff}
 #hint{position:absolute;top:calc(env(safe-area-inset-top) + 18px);left:16px;right:16px;text-align:center;pointer-events:none}
 #hint span{display:inline-block;background:#1c2430d9;padding:8px 16px;border-radius:12px}
-#status{position:absolute;top:calc(env(safe-area-inset-top) + 76px);left:16px;right:16px;text-align:center;font-size:13px;text-shadow:0 1px 3px #000;pointer-events:none}
-#bar{position:absolute;bottom:calc(env(safe-area-inset-bottom) + 18px);left:12px;right:12px;display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-#bar button{font-family:inherit;font-size:14px;font-weight:600;line-height:1.25;min-height:54px;border:0;border-radius:12px;background:#fffffff0;color:var(--ink)}
-#bar button[aria-pressed=true]{background:var(--floor)}
+#status{white-space:pre-line;line-height:1.5;position:absolute;top:calc(env(safe-area-inset-top) + 76px);left:16px;right:16px;text-align:center;font-size:13px;text-shadow:0 1px 3px #000;pointer-events:none}
+#bar{position:absolute;bottom:calc(env(safe-area-inset-bottom) + 18px);left:12px;right:12px;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#bar button,#tools button{font-family:inherit;font-size:14px;font-weight:600;line-height:1.25;min-height:54px;border:0;border-radius:12px;background:#fffffff0;color:var(--ink)}
+#bar button[aria-pressed=true],#tools button[aria-pressed=true]{background:var(--floor)}
+
+/* 3D画面 */
+#viewer{position:fixed;inset:0;background:#1c2430;color:#fff}
+#stage{position:absolute;inset:0;touch-action:none}
+#info{position:absolute;top:calc(env(safe-area-inset-top) + 16px);left:16px;right:16px;margin:0;font-size:14px;line-height:1.6;white-space:pre-line;pointer-events:none;text-shadow:0 1px 3px #000}
+#tools{position:absolute;bottom:calc(env(safe-area-inset-bottom) + 18px);left:12px;right:12px;display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
+#tools button{grid-column:span 2}
+#tools #save,#tools #close{grid-column:span 3}
+#tools button:disabled{opacity:.45}
 </style>
 <script type="importmap">
 {"imports":{"three":"./mr-ball/vendor/three.module.min.js"}}
@@ -53,21 +63,39 @@ canvas{display:block}
   <ul>
     <li>最初に、床や机をゆっくり映してください</li>
     <li>画面をタップ、または上にはじくとボールを投げます</li>
+    <li>「地図」のボタンで、記録した部屋の形を重ねたり、3Dで見たりできます</li>
     <li>周りの人や物にぶつからないよう注意してください</li>
   </ul>
   <button id="start" disabled>確認中…</button>
+  <button id="review" hidden>記録した部屋を3Dで見る</button>
   <div id="message" role="status"></div>
 </main>
 
+<div id="overlay">
 <div id="hud" hidden>
   <div id="hint"><span></span></div>
   <div id="status"></div>
   <div id="bar">
     <button id="drop">目印に<br>落とす</button>
+    <button id="clear">ボールを<br>全部消す</button>
+    <button id="exit">ARを<br>終了</button>
     <button id="depth" aria-pressed="false">距離を<br>見る</button>
-    <button id="clear">全部<br>消す</button>
-    <button id="exit">終了</button>
+    <button id="map" aria-pressed="false">地図を重ねる<br><b>切</b></button>
+    <button id="model">地図を<br>3Dで見る</button>
   </div>
+</div>
+
+<section id="viewer" hidden>
+  <div id="stage"></div>
+  <p id="info"></p>
+  <div id="tools">
+    <button data-mode="photo">写真の色</button>
+    <button data-mode="shape">形だけ</button>
+    <button data-mode="wire">網目</button>
+    <button id="save">GLBで保存</button>
+    <button id="close">閉じる</button>
+  </div>
+</section>
 </div>
 <script type="module" src="./mr-ball/js/main.js"></script>
 </body>

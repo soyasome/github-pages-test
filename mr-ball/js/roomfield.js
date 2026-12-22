@@ -10,6 +10,7 @@ const MAX_RANGE = 4;               // これより遠い距離は誤差が大き
 const MAX_WEIGHT = 12;             // 平均に使う回数の上限。小さいほど、動かした物に早く追従する
 const MIN_WEIGHT = 2;              // この回数以上観測したマスだけ信用する
 const SLICES = 8;                  // 全体の更新を何フレームに分けるか
+export const CHUNK = 16;           // 3Dモデルを作り直す単位。16×16マス（80cm角）の柱
 
 export class RoomField {
   constructor() {
@@ -18,12 +19,19 @@ export class RoomField {
     // 原点は最初に見つけた面。机でも床でも収まるよう、下に1.4m、上に1.8mとる
     this.min = new THREE.Vector3(-NX * VOXEL / 2, -1.4, -NZ * VOXEL / 2);
     this.slice = 0;
+    // 3Dモデルを作る側に渡す情報
+    Object.assign(this, { nx: NX, ny: NY, nz: NZ, voxel: VOXEL, minWeight: MIN_WEIGHT });
+    this.chunksX = NX / CHUNK;
+    this.chunksZ = NZ / CHUNK;
+    this.changed = new Uint8Array(this.chunksX * this.chunksZ); // 前回モデルを作ってから変化した区画
     this.clear();
   }
 
   clear() {
     this.sdf.fill(TRUNC);
     this.weight.fill(0);
+    this.changed.fill(0);
+    this.empty = true;
   }
 
   // 今の距離画像で地図の1/8を更新する。rootMatrix: 地図の座標 → WebXRの座標
@@ -48,6 +56,7 @@ export class RoomField {
         let v = m[1] * x + m[5] * y + m[9] * z + m[13];
         let w = m[3] * x + m[7] * y + m[11] * z + m[15];
         let i = (ix * NZ + iz) * NY;
+        let touched = false;
         for (let iy = 0; iy < NY; iy++, i++, u += du, v += dv, w += dw) {
           if (w < 0.15 || w > MAX_RANGE) continue;
           const col = u / w * width, row = v / w * height;
@@ -59,6 +68,11 @@ export class RoomField {
           const n = this.weight[i];
           this.sdf[i] += (Math.min(s, TRUNC) - this.sdf[i]) / (n + 1);
           if (n < MAX_WEIGHT) this.weight[i] = n + 1;
+          touched = true;
+        }
+        if (touched) {
+          this.changed[Math.floor(ix / CHUNK) * this.chunksZ + Math.floor(iz / CHUNK)] = 1;
+          this.empty = false;
         }
       }
     }
