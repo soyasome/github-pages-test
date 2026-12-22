@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 
 const VOXEL = 0.05;                // 1マスの大きさ[m]
-const NX = 128, NY = 64, NZ = 128; // マスの数。6.4m × 3.2m × 6.4m の範囲になる
+const NX = 256, NY = 64, NZ = 256; // マスの数。12.8m × 3.2m × 12.8m の範囲になる（メモリ約21MB）
 const TRUNC = 0.2;                 // 記録する距離の上限[m]。これより遠い所は「空気」とだけ分かればよい
 const MAX_RANGE = 4;               // これより遠い距離は誤差が大きいので使わない[m]
 const MAX_WEIGHT = 12;             // 平均に使う回数の上限。小さいほど、動かした物に早く追従する
