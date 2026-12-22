@@ -5,7 +5,8 @@ import * as THREE from 'three';
 
 export const TILE_W = 512, TILE_H = 1024;  // 写真1枚の大きさ
 export const COLS = 8, ROWS = 4;           // 並べる数。全体は4096×4096で、ほぼ全てのスマホのGPUで使える上限
-const MAX_PHOTOS = COLS * ROWS - 1;        // 0番の枠は「写真なし」を表す灰色に使う
+const MAX_PHOTOS = COLS * ROWS - 1;        // 0番の枠は白で塗り、写真を貼らない面に使う
+const SMALL_W = 128, SMALL_H = 256;        // 地図へ色を移すときの縮小サイズ。5cmのマスには十分細かい
 const MOVE = 0.7;                          // この距離[m]か、
 const TURN = 25 * Math.PI / 180;           // この角度だけ動いたら、別の眺めとみなして撮る（横の視野が約35°なので重なりが残る）
 const REFRESH = 8000;                      // 同じ眺めでも、これだけ古ければ撮り直す[ms]。動かした物に追従するため
@@ -17,6 +18,8 @@ export class PhotoStore {
     this.list = [];            // 写真ごとの情報。list[i] の画像は i+1 番の枠にある
     this.atlas = null;
     this.available = false;    // カメラ画像を受け取れているか
+    this.maxPhotos = MAX_PHOTOS;
+    this.onDiscard = null;     // 写真を捨てる直前に呼ばれる。引数は写真の情報と、縮小した画像が届く約束（Promise）
     this.onReplace = null;     // 写真を差し替えたときに呼ばれる。引数は枠の番号
     this.last = null;
 
@@ -27,6 +30,22 @@ export class PhotoStore {
       fragmentShader: 'uniform sampler2D map; varying vec2 vUv; void main(){ gl_FragColor = vec4(texture2D(map, vUv).rgb, 1.0); }',
     }));
     this.quad.frustumCulled = false;
+    // アトラスの1枠を縦横1/4に縮める。4×4画素を漏れなく平均するため、4か所を読む
+    this.shrink = new THREE.Mesh(this.quad.geometry, new THREE.ShaderMaterial({
+      uniforms: { map: { value: null }, tile: { value: new THREE.Vector2() } },
+      depthTest: false, depthWrite: false,
+      vertexShader: this.quad.material.vertexShader,
+      fragmentShader: `
+        uniform sampler2D map; uniform vec2 tile; varying vec2 vUv;
+        void main(){
+          vec2 grid = vec2(${COLS}.0, ${ROWS}.0), d = 1.0 / (grid * vec2(${TILE_W}.0, ${TILE_H}.0));
+          vec2 p = (tile + vUv) / grid;
+          vec3 c = texture2D(map, p + d).rgb + texture2D(map, p - d).rgb
+            + texture2D(map, p + vec2(d.x, -d.y)).rgb + texture2D(map, p + vec2(-d.x, d.y)).rgb;
+          gl_FragColor = vec4(c / 4.0, 1.0);
+        }`,
+    }));
+    this.shrink.frustumCulled = false;
     this.camera = new THREE.Camera();
   }
 
@@ -58,12 +77,13 @@ export class PhotoStore {
     if (slot < 0) return;
     const clip = depth.viewProjection.clone().multiply(rootMatrix);
     const replaced = slot < this.list.length;
-    this.list[slot] = {
+    if (replaced) this.onDiscard?.(this.list[slot], this.#readSmall(slot + 1));
+    this.list[slot] = new Photo({
       ...pose,
       clipFromRoot: clip.elements,
       depthFromRoot: depth.depthFromClip.clone().multiply(clip).elements,
-      width: depth.width, height: depth.height, meters: depth.meters.slice(),
-    };
+      width: depth.width, height: depth.height, meters: depth.meters.slice(), quality: depth.quality.slice(),
+    });
     this.#copy(texture, slot + 1);
     if (replaced) this.onReplace?.(slot + 1);
   }
@@ -75,14 +95,33 @@ export class PhotoStore {
     L.forEach((p, i) => { const d = difference(p, pose); if (d < nearDist) { nearDist = d; near = i; } });
     if (near >= 0 && nearDist < 0.6 && pose.time - L[near].time > REFRESH) return near;
     if (nearDist < 1) return -1;
-    if (L.length < MAX_PHOTOS) return L.length;
-    // 満杯なら、最も似ている2枚の古い方を捨てる。全体としていろいろな眺めが残る
+    if (L.length < this.maxPhotos) return L.length;
+    // 満杯なら、最も似ている2枚の古い方を捨てる。全体としていろいろな眺めが残る。
+    // 捨てる写真の色は地図に移すので、新しい眺めは見送らずに必ず撮る
     let best = Infinity, drop = -1;
     for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) {
       const d = difference(L[i], L[j]);
       if (d < best) { best = d; drop = L[i].time < L[j].time ? i : j; }
     }
-    return nearDist > best * 1.2 ? drop : -1;
+    return drop;
+  }
+
+  // 枠の写真を縮小して読み出す。GPUを待って画面が止まらないよう、結果は後で届く
+  #readSmall(tile) {
+    const r = this.renderer;
+    this.small ??= new THREE.WebGLRenderTarget(SMALL_W, SMALL_H, { depthBuffer: false });
+    const { map, tile: at } = this.shrink.material.uniforms;
+    map.value = this.atlas.texture;
+    at.value.set(tile % COLS, Math.floor(tile / COLS));
+    const target = r.getRenderTarget(), xr = r.xr.enabled;
+    r.xr.enabled = false;
+    r.setRenderTarget(this.small);
+    r.render(this.shrink, this.camera);
+    r.setRenderTarget(target);
+    r.xr.enabled = xr;
+    const data = new Uint8Array(SMALL_W * SMALL_H * 4);
+    return r.readRenderTargetPixelsAsync(this.small, 0, 0, SMALL_W, SMALL_H, data)
+      .then(() => ({ width: SMALL_W, height: SMALL_H, data }));
   }
 
   // カメラ画像をアトラスの枠へ写す。カメラ画像はこのフレームの間しか使えない
@@ -99,11 +138,11 @@ export class PhotoStore {
     this.#setTile(tile);
     r.setRenderTarget(this.atlas);
     r.render(this.quad, this.camera);
-    if (this.list.length === 1) {          // 最初の1枚のときに、0番の枠を灰色で塗る
+    if (this.list.length === 1) {          // 最初の1枚のときに、0番の枠を白で塗る
       const color = r.getClearColor(new THREE.Color()), alpha = r.getClearAlpha();
       this.#setTile(0);
       r.setRenderTarget(this.atlas);
-      r.setClearColor(new THREE.Color().setRGB(0.55, 0.55, 0.55), 1);
+      r.setClearColor(new THREE.Color(1, 1, 1), 1);
       r.clear(true, false, false);
       r.setClearColor(color, alpha);
     }
@@ -135,7 +174,7 @@ export class PhotoStore {
       const x = (m[0] * cx + m[4] * cy + m[8] * cz + m[12]) / w;
       const y = (m[1] * cx + m[5] * cy + m[9] * cz + m[13]) / w;
       if (Math.abs(x) > 0.95 || Math.abs(y) > 0.95) continue;
-      if (!isVisible(p, cx, cy, cz)) continue;
+      if (p.visiblePixel(cx, cy, cz) < 0) continue;
       best = i + 1;
       bestScore = score;
     }
@@ -181,16 +220,36 @@ function difference(a, b) {
   return a.position.distanceTo(b.position) / MOVE + a.rotation.angleTo(b.rotation) / TURN;
 }
 
-// 撮影時の距離画像と比べ、その点が手前の物に隠れていなかったかを調べる
-function isVisible(p, x, y, z) {
-  const m = p.depthFromRoot;
-  const w = m[3] * x + m[7] * y + m[11] * z + m[15];
-  const col = Math.floor((m[0] * x + m[4] * y + m[8] * z + m[12]) / w * p.width);
-  const row = Math.floor((m[1] * x + m[5] * y + m[9] * z + m[13]) / w * p.height);
-  if (col < 1 || row < 1 || col >= p.width - 1 || row >= p.height - 1) return false;
-  const tolerance = 0.06 + 0.03 * w;       // 距離の誤差は遠いほど大きい
-  const i = row * p.width + col, d = p.meters;
-  if (!(d[i] > 0) || Math.abs(d[i] - w) > tolerance) return false;
-  // 隣の画素に手前の物が写っていたら、その色がにじむので使わない
-  return Math.min(d[i - 1], d[i + 1], d[i - p.width], d[i + p.width]) > w - tolerance;
+// 撮った写真1枚の情報（画像そのものはアトラスにある）
+class Photo {
+  constructor(values) { Object.assign(this, values); }
+
+  // その点が手前の物に隠れずに写っていれば、距離画像の画素番号を返す。写っていなければ -1
+  visiblePixel(x, y, z) {
+    const m = this.depthFromRoot, { width, height, meters: d } = this;
+    const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+    if (w < 0.2) return -1;
+    const col = Math.floor((m[0] * x + m[4] * y + m[8] * z + m[12]) / w * width);
+    const row = Math.floor((m[1] * x + m[5] * y + m[9] * z + m[13]) / w * height);
+    if (!(col >= 1 && row >= 1 && col < width - 1 && row < height - 1)) return -1;
+    const tolerance = 0.06 + 0.03 * w;       // 距離の誤差は遠いほど大きい
+    const i = row * width + col;
+    if (!(d[i] > 0) || Math.abs(d[i] - w) > tolerance) return -1;
+    // 隣の画素に手前の物が写っていたら、その色がにじむので使わない
+    return Math.min(d[i - 1], d[i + 1], d[i - width], d[i + width]) > w - tolerance ? i : -1;
+  }
+
+  // その点が写真のどこに写っているか（u, v は0〜1）と、測定の良さ。写っていなければ null
+  look(x, y, z) {
+    const i = this.visiblePixel(x, y, z);
+    if (i < 0) return null;
+    const m = this.clipFromRoot;
+    const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+    const u = (m[0] * x + m[4] * y + m[8] * z + m[12]) / w * 0.5 + 0.5;
+    const v = (m[1] * x + m[5] * y + m[9] * z + m[13]) / w * 0.5 + 0.5;
+    if (!(u >= 0 && u < 1 && v >= 0 && v < 1)) return null;
+    _seen.u = u; _seen.v = v; _seen.quality = this.quality[i];
+    return _seen;
+  }
 }
+const _seen = { u: 0, v: 0, quality: 0 };

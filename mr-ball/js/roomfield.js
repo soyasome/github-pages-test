@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { FULL_QUALITY } from './depth.js';
 
 const VOXEL = 0.05;                // 1マスの大きさ[m]
-const NX = 256, NY = 64, NZ = 256; // マスの数。12.8m × 3.2m × 12.8m の範囲になる（メモリ約21MB）
+const NX = 256, NY = 64, NZ = 256; // マスの数。12.8m × 3.2m × 12.8m の範囲になる（色も含めてメモリ約38MB）
 const TRUNC = 0.2;                 // 記録する距離の上限[m]。これより遠い所は「空気」とだけ分かればよい
 const MAX_RANGE = 4;               // これより遠い距離は誤差が大きいので使わない[m]
 // マスの信頼度は、測定の点数（depth.js の quality）を足したもの。近くて正面からの測定ほど早くたまる
@@ -18,11 +18,12 @@ export class RoomField {
   constructor() {
     this.sdf = new Float32Array(NX * NY * NZ);
     this.weight = new Uint8Array(NX * NY * NZ); // 信頼度。0は未観測
+    this.color = new Uint8Array(NX * NY * NZ * 4);  // 赤・緑・青と、色の信頼度（0は色なし）。colors.js が書き込む
     // 原点は最初に見つけた面。机でも床でも収まるよう、下に1.4m、上に1.8mとる
     this.min = new THREE.Vector3(-NX * VOXEL / 2, -1.4, -NZ * VOXEL / 2);
     this.slice = 0;
     // 3Dモデルを作る側に渡す情報
-    Object.assign(this, { nx: NX, ny: NY, nz: NZ, voxel: VOXEL, minWeight: MIN_WEIGHT });
+    Object.assign(this, { nx: NX, ny: NY, nz: NZ, voxel: VOXEL, minWeight: MIN_WEIGHT, maxRange: MAX_RANGE });
     this.chunksX = NX / CHUNK;
     this.chunksZ = NZ / CHUNK;
     this.changed = new Uint8Array(this.chunksX * this.chunksZ); // 前回モデルを作ってから変化した区画
@@ -32,8 +33,14 @@ export class RoomField {
   clear() {
     this.sdf.fill(TRUNC);
     this.weight.fill(0);
+    this.color.fill(0);
     this.changed.fill(0);
     this.empty = true;
+  }
+
+  // マス(ix, iz)を含む区画を、3Dモデルを作り直す対象にする
+  markChanged(ix, iz) {
+    this.changed[Math.floor(ix / CHUNK) * this.chunksZ + Math.floor(iz / CHUNK)] = 1;
   }
 
   // 今の距離画像で地図の1/8を更新する。rootMatrix: 地図の座標 → WebXRの座標
@@ -73,13 +80,16 @@ export class RoomField {
           // 「面がある」という記録と「空気」という測定、またはその逆。物が動いたらしいので、
           // 古い記録の信頼度を半分にする。1回だけの測定ミスなら半分で済み、続けば急速に入れ替わる
           const removed = old < 0.05 && s >= TRUNC, appeared = old > TRUNC * 0.75 && s < 0.05;
-          if ((removed || appeared) && n > MIN_WEIGHT) n = Math.max(n >> 1, MIN_WEIGHT);
+          if (removed || appeared) {
+            n = Math.max(n >> 1, Math.min(n, MIN_WEIGHT));
+            this.color[i * 4 + 3] >>= 1;   // 前にあった物の色も信用しない
+          }
           this.sdf[i] = old + (Math.min(s, TRUNC) - old) * q / (n + q); // 点数の重みを付けた平均
           this.weight[i] = Math.min(n + q, MAX_WEIGHT);
           touched = true;
         }
         if (touched) {
-          this.changed[Math.floor(ix / CHUNK) * this.chunksZ + Math.floor(iz / CHUNK)] = 1;
+          this.markChanged(ix, iz);
           this.empty = false;
         }
       }
@@ -104,6 +114,26 @@ export class RoomField {
       total += k;
     }
     return total > 0.5 ? sum / total : null;
+  }
+
+  // 位置(x,y,z)の色を周囲8マスから補間し、out[o]〜out[o+2] に入れる。色がなければ false
+  colorAt(x, y, z, out, o) {
+    const fx = (x - this.min.x) / VOXEL - 0.5, fy = (y - this.min.y) / VOXEL - 0.5, fz = (z - this.min.z) / VOXEL - 0.5;
+    const ix = Math.floor(fx), iy = Math.floor(fy), iz = Math.floor(fz);
+    if (ix < 0 || iy < 0 || iz < 0 || ix >= NX - 1 || iy >= NY - 1 || iz >= NZ - 1) return false;
+    const tx = fx - ix, ty = fy - iy, tz = fz - iz;
+    let r = 0, g = 0, b = 0, total = 0;
+    for (let c = 0; c < 8; c++) {
+      const cx = c & 1, cy = (c >> 1) & 1, cz = c >> 2;
+      const i = (((ix + cx) * NZ + iz + cz) * NY + iy + cy) * 4;
+      if (!this.color[i + 3]) continue;
+      const k = (cx ? tx : 1 - tx) * (cy ? ty : 1 - ty) * (cz ? tz : 1 - tz) + 1e-3;
+      r += this.color[i] * k; g += this.color[i + 1] * k; b += this.color[i + 2] * k;
+      total += k;
+    }
+    if (!total) return false;
+    out[o] = r / total; out[o + 1] = g / total; out[o + 2] = b / total;
+    return true;
   }
 
   // 近くに表面があれば、そこまでの距離を返し、normal に表面の向きを入れる。なければ null

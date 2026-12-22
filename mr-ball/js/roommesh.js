@@ -67,10 +67,12 @@ export function extractChunk(field, photos, cx, cz) {
   }
   if (!quads.length) return null;
 
-  // 3. 面ごとに一番よく写っている写真を選び、頂点に写真の中の位置を付ける
+  // 3. 面ごとに一番よく写っている写真を選び、頂点に写真の中の位置を付ける。
+  //    写真がなければ白い枠を貼り、頂点の色として地図の色（それもなければ灰色）を付ける
   const n = quads.length / 4;
   const out = {
     position: new Float32Array(n * 12), normal: new Float32Array(n * 12), uv: new Float32Array(n * 8),
+    color: new Float32Array(n * 12).fill(1),  // 写真を貼る面は白（写真の色がそのまま出る）
     index: new Uint32Array(n * 6), tiles: 0,  // tiles: 使った写真の番号をビットで記録
   };
   for (let q = 0; q < n; q++) {
@@ -86,7 +88,11 @@ export function extractChunk(field, photos, cx, cz) {
     out.tiles |= 1 << tile;
     for (let k = 0; k < 4; k++) {
       const o = (q * 4 + k) * 3;
-      photos.writeUv(tile, out.position[o], out.position[o + 1], out.position[o + 2], out.uv, (q * 4 + k) * 2);
+      const x = out.position[o], y = out.position[o + 1], z = out.position[o + 2];
+      photos.writeUv(tile, x, y, z, out.uv, (q * 4 + k) * 2);
+      if (tile > 0) continue;
+      if (!field.colorAt(x, y, z, _rgb, 0)) _rgb.fill(NO_COLOR);
+      for (let a = 0; a < 3; a++) out.color[o + a] = toLinear(_rgb[a] / 255);
     }
     const b = q * 4;
     out.index.set([b, b + 1, b + 2, b, b + 2, b + 3], q * 6);
@@ -95,6 +101,10 @@ export function extractChunk(field, photos, cx, cz) {
 }
 
 const EDGES = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+const NO_COLOR = 140;     // 色が分からない面の灰色（0〜255）
+const _rgb = [0, 0, 0];
+// 画面用の色の値を、光の強さに比例する値に直す。3Dの頂点の色はこの形で持つ決まり
+const toLinear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const _cell = new Int32Array((CHUNK + 1) * (CHUNK + 1) * 64);
 
 // 部屋全体を1つの形にまとめる。3D画面と保存で使う。時間がかかるので、途中で画面の更新をはさむ
@@ -111,13 +121,14 @@ export async function extractAll(field, photos) {
   const total = (key) => parts.reduce((n, p) => n + p[key].length, 0);
   const all = {
     position: new Float32Array(total('position')), normal: new Float32Array(total('normal')),
-    uv: new Float32Array(total('uv')), index: new Uint32Array(total('index')),
+    uv: new Float32Array(total('uv')), color: new Float32Array(total('color')), index: new Uint32Array(total('index')),
   };
   let v = 0, i = 0;
   for (const p of parts) {
     all.position.set(p.position, v * 3);
     all.normal.set(p.normal, v * 3);
     all.uv.set(p.uv, v * 2);
+    all.color.set(p.color, v * 3);
     for (let k = 0; k < p.index.length; k++) all.index[i + k] = p.index[k] + v;
     v += p.position.length / 3;
     i += p.index.length;
@@ -130,6 +141,7 @@ export function toGeometry(data) {
   g.setAttribute('position', new THREE.BufferAttribute(data.position, 3));
   g.setAttribute('normal', new THREE.BufferAttribute(data.normal, 3));
   g.setAttribute('uv', new THREE.BufferAttribute(data.uv, 2));
+  g.setAttribute('color', new THREE.BufferAttribute(data.color, 3));
   g.setIndex(new THREE.BufferAttribute(data.index, 1));
   return g;
 }
@@ -177,9 +189,12 @@ export class RoomOverlay {
       }),
       // 写真の色をそのまま出す。現実と見分けられるよう少し透かす
       photo: new THREE.ShaderMaterial({
-        transparent: true, depthWrite: false, ...offset, vertexShader,
+        transparent: true, depthWrite: false, ...offset, vertexColors: true,
+        vertexShader: `
+          varying vec3 vColor; varying vec2 vUv;
+          void main(){ vColor = pow(color, vec3(1.0 / 2.2)); vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
         uniforms: { map: { value: null } },
-        fragmentShader: 'uniform sampler2D map; varying vec2 vUv; void main(){ gl_FragColor = vec4(texture2D(map, vUv).rgb, 0.85); }',
+        fragmentShader: 'uniform sampler2D map; varying vec3 vColor; varying vec2 vUv; void main(){ gl_FragColor = vec4(texture2D(map, vUv).rgb * vColor, 0.85); }',
       }),
     };
   }

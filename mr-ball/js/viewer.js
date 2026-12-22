@@ -22,6 +22,7 @@ export class RoomViewer {
     const atlas = photos.toCanvas();
     if (atlas) for (let i = 1; i < data.uv.length; i += 2) data.uv[i] *= atlas.vScale;
     const geometry = toGeometry(data);
+    if (!atlas) geometry.deleteAttribute('color'); // 写真が1枚もなければ、色の情報はない
     let texture = null;
     if (atlas) {
       texture = new THREE.CanvasTexture(atlas.canvas);
@@ -32,7 +33,7 @@ export class RoomViewer {
       texture.userData.mimeType = 'image/jpeg';
     }
     this.materials = {
-      photo: texture ? new THREE.MeshBasicMaterial({ map: texture }) : null,
+      photo: texture ? new THREE.MeshBasicMaterial({ map: texture, vertexColors: true }) : null,
       shape: new THREE.MeshLambertMaterial({ color: '#d9d4c8' }),
       wire: new THREE.MeshBasicMaterial({ color: '#7fd0ff', wireframe: true }),
     };

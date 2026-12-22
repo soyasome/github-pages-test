@@ -5,6 +5,7 @@ import { DepthCamera } from './depth.js';
 import { RoomField } from './roomfield.js';
 import { Balls } from './balls.js';
 import { PhotoStore } from './photos.js';
+import { ColorWriter } from './colors.js';
 import { RoomOverlay } from './roommesh.js';
 import { RoomViewer } from './viewer.js';
 import { Stats } from './stats.js';
@@ -40,6 +41,8 @@ root.matrixAutoUpdate = false;
 scene.add(root);
 const balls = new Balls(root, depth, field);
 const photos = new PhotoStore(renderer); // 地図に色を付けるための写真
+const colors = new ColorWriter(field);   // 捨てる写真の色を地図に移す
+photos.onDiscard = (photo, pixels) => colors.add(photo, pixels);
 const overlay = new RoomOverlay(root, field, photos);
 const viewer = new RoomViewer($('stage'));
 const stats = new Stats();
@@ -116,6 +119,7 @@ function resetPlay() {
   balls.planes = [];
   field.clear();
   photos.clear();
+  colors.clear();
   overlay.clear();
   updateMapButton();
   stats.reset();
@@ -163,7 +167,10 @@ function onFrame(time, frame) {
     updateHit(frame, space);
     if (started) {
       stats.measure('地図', () => field.integrate(depth, root.matrix));
-      stats.measure('写真', () => photos.update(time, pose.views[0], depth, root.matrix));
+      stats.measure('色', () => {
+        photos.update(time, pose.views[0], depth, root.matrix);
+        colors.update();
+      });
       updatePlanes(frame, space);
     }
   } else {
@@ -319,6 +326,7 @@ async function openViewer() {
   $('info').textContent = '3Dモデルを作っています…';
   setToolsEnabled(false);
   try {
+    await colors.finish();
     const info = await viewer.open(field, photos);
     $('info').textContent = info ?? 'まだ記録がありません。床や机を映してから開いてください';
     if (info) { setToolsEnabled(true); showViewerMode(viewer.mode); }
@@ -382,4 +390,4 @@ $('save').addEventListener('click', async () => {
 });
 
 // ?debug を付けて開いたときだけ、内部の状態をコンソールから見られるようにする
-if (new URLSearchParams(location.search).has('debug')) window.mr = { photos, overlay, viewer, stats, balls, field, depth, root, scene, renderer };
+if (new URLSearchParams(location.search).has('debug')) window.mr = { photos, colors, overlay, viewer, stats, balls, field, depth, root, scene, renderer };
