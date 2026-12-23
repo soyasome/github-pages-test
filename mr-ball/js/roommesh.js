@@ -12,6 +12,7 @@ export function extractChunk(field, photos, cx, cz) {
   const SX = NY * NZ, SZ = NY;                // x、zが1進んだときの配列番号の増分
   const step = [0, SX, 1, SX + 1, SZ, SX + SZ, SZ + 1, SX + SZ + 1]; // 8つの角
   const W = CHUNK + 1;
+  if (_cell.length !== W * W * NY) _cell = new Int32Array(W * W * NY);
   _cell.fill(-1);
   const pos = [], nor = [];
 
@@ -105,7 +106,7 @@ const NO_COLOR = 140;     // 色が分からない面の灰色（0〜255）
 const _rgb = [0, 0, 0];
 // 画面用の色の値を、光の強さに比例する値に直す。3Dの頂点の色はこの形で持つ決まり
 const toLinear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-const _cell = new Int32Array((CHUNK + 1) * (CHUNK + 1) * 64);
+let _cell = new Int32Array(0);   // マス → 頂点の番号。毎回作らず使い回す
 
 // 部屋全体を1つの形にまとめる。3D画面と保存で使う。時間がかかるので、途中で画面の更新をはさむ
 export async function extractAll(field, photos) {
@@ -183,6 +184,7 @@ export class RoomOverlay {
             d += step(0.75, abs(n)) * 1e3;                              // 面と平行な格子は線にならないので除く
             float line = 1.0 - smoothstep(0.8, 2.0, min(d.x, min(d.y, d.z)));
             vec3 c = mix(vec3(0.1, 0.55, 0.95), vec3(0.15, 0.85, 0.5), smoothstep(0.5, 0.9, n.y));
+            c = mix(c, vec3(0.75, 0.4, 0.95), smoothstep(0.5, 0.9, -n.y));    // 天井など下向きの面
             c = mix(c, vec3(1.0, 0.55, 0.2), smoothstep(0.5, 0.9, abs(n.x)));
             gl_FragColor = vec4(mix(c, vec3(1.0), line * 0.6), mix(0.35, 0.95, line));
           }`,

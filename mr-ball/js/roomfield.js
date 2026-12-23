@@ -5,7 +5,8 @@ import * as THREE from 'three';
 import { FULL_QUALITY } from './depth.js';
 
 const VOXEL = 0.05;                // 1マスの大きさ[m]
-const NX = 256, NY = 64, NZ = 256; // マスの数。12.8m × 3.2m × 12.8m の範囲になる（色も含めてメモリ約38MB）
+const NX = 256, NY = 96, NZ = 256; // マスの数。12.8m × 高さ4.8m × 12.8m の範囲になる（色も含めてメモリ約57MB）
+const BELOW = 1.6;                 // そのうち、最初に見つけた面より下の分[m]。残りの3.2mが上になる
 const TRUNC = 0.2;                 // 記録する距離の上限[m]。これより遠い所は「空気」とだけ分かればよい
 const MAX_RANGE = 4;               // これより遠い距離は誤差が大きいので使わない[m]
 // マスの信頼度は、測定の点数（depth.js の quality）を足したもの。近くて正面からの測定ほど早くたまる
@@ -19,8 +20,8 @@ export class RoomField {
     this.sdf = new Float32Array(NX * NY * NZ);
     this.weight = new Uint8Array(NX * NY * NZ); // 信頼度。0は未観測
     this.color = new Uint8Array(NX * NY * NZ * 4);  // 赤・緑・青と、色の信頼度（0は色なし）。colors.js が書き込む
-    // 原点は最初に見つけた面。机でも床でも収まるよう、下に1.4m、上に1.8mとる
-    this.min = new THREE.Vector3(-NX * VOXEL / 2, -1.4, -NZ * VOXEL / 2);
+    // 原点は最初に見つけた面。床なら3m以下の天井まで、机や棚（高さ1.4mまで）なら床まで入る
+    this.min = new THREE.Vector3(-NX * VOXEL / 2, -BELOW, -NZ * VOXEL / 2);
     this.slice = 0;
     // 3Dモデルを作る側に渡す情報
     Object.assign(this, { nx: NX, ny: NY, nz: NZ, voxel: VOXEL, minWeight: MIN_WEIGHT, maxRange: MAX_RANGE });

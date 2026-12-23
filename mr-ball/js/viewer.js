@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/OrbitControls.js';
 import { extractAll, toGeometry } from './roommesh.js';
+import { toGlb } from './glb.js';
 
 export class RoomViewer {
   constructor(container) {
@@ -30,7 +31,6 @@ export class RoomViewer {
       texture.colorSpace = THREE.SRGBColorSpace;
       texture.minFilter = THREE.LinearFilter;  // 縮小版を作ると、隣の写真の色が混ざるため
       texture.generateMipmaps = false;
-      texture.userData.mimeType = 'image/jpeg';
     }
     this.materials = {
       photo: texture ? new THREE.MeshBasicMaterial({ map: texture, vertexColors: true }) : null,
@@ -82,12 +82,8 @@ export class RoomViewer {
   }
 
   // GLBファイルの中身を作る。表示の切り替えに関係なく、写真があれば写真付きで出す
-  async exportGlb() {
-    const { GLTFExporter } = await import('../vendor/GLTFExporter.js');
-    const mesh = new THREE.Mesh(this.mesh.geometry, this.materials.photo ?? new THREE.MeshStandardMaterial({ color: '#d9d4c8' }));
-    mesh.name = 'room';
-    const buffer = await new GLTFExporter().parseAsync(mesh, { binary: true });
-    return new Blob([buffer], { type: 'model/gltf-binary' });
+  exportGlb() {
+    return toGlb(this.mesh.geometry, this.materials.photo?.map.image ?? null);
   }
 
   #prepare() {
