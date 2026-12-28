@@ -1,0 +1,1265 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>テキスト差分比較</title>
+    <style>
+        :root {
+            --bg: #f4f6f9;
+            --card: #ffffff;
+            --text: #333;
+            --sub: #6c757d;
+            --border: #dee2e6;
+            --accent: #007bff;
+            --accent-hover: #0056b3;
+            --del-bg: #ffebe9;
+            --del-strong: #ffb8b0;
+            --del-text: #a40e26;
+            --ins-bg: #e6ffec;
+            --ins-strong: #a6f0b7;
+            --ins-text: #116329;
+            --empty-bg: #f6f8fa;
+        }
+        * { box-sizing: border-box; }
+        body {
+            font-family: sans-serif;
+            margin: 0;
+            padding: 16px;
+            background: var(--bg);
+            color: var(--text);
+        }
+        .container { max-width: 1200px; margin: 0 auto; }
+        .back-link {
+            display: inline-block;
+            margin-bottom: 12px;
+            color: var(--accent);
+            text-decoration: none;
+            font-size: 14px;
+        }
+        .back-link:hover { text-decoration: underline; }
+        h1 { font-size: 1.4rem; margin: 0 0 4px; }
+        .lead { font-size: 13px; color: var(--sub); margin: 0 0 16px; }
+
+        button {
+            padding: 8px 14px;
+            font-size: 14px;
+            font-weight: bold;
+            border: none;
+            border-radius: 6px;
+            background: var(--accent);
+            color: #fff;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        button:hover { background: var(--accent-hover); }
+        button:disabled { background: #ccc; cursor: not-allowed; }
+        button.secondary { background: #6c757d; }
+        button.secondary:hover { background: #5a6268; }
+        button.small { padding: 5px 10px; font-size: 12px; }
+
+        /* ---------- 入力エリア ---------- */
+        .io {
+            display: grid;
+            grid-template-columns: 1fr auto 1fr;
+            gap: 12px;
+            align-items: stretch;
+        }
+        .io-box {
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+            border-radius: 8px;
+            transition: box-shadow 0.15s;
+        }
+        .io-box.dragover { box-shadow: 0 0 0 3px var(--accent); }
+        .io-head {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 6px;
+            min-height: 28px;
+        }
+        .io-head label { font-weight: bold; }
+        .file-name {
+            font-size: 12px;
+            color: var(--sub);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            flex: 1;
+            min-width: 0;
+        }
+        textarea {
+            width: 100%;
+            height: 220px;
+            padding: 10px;
+            border: 1px solid #ccc;
+            border-radius: 6px;
+            resize: vertical;
+            font-family: monospace;
+            font-size: 13px;
+            line-height: 1.5;
+        }
+        .drop-hint { font-size: 11px; color: #adb5bd; margin-top: 4px; }
+        .swap { display: flex; align-items: center; }
+        .swap button { padding: 8px 10px; font-size: 16px; }
+        .io-actions { display: flex; gap: 8px; margin: 10px 0 16px; flex-wrap: wrap; }
+
+        /* ---------- オプション ---------- */
+        .options {
+            background: var(--card);
+            border-radius: 8px;
+            padding: 12px 16px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px 28px;
+            font-size: 14px;
+            margin-bottom: 12px;
+        }
+        .opt-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+        .opt-title { font-weight: bold; font-size: 13px; color: var(--sub); }
+        .options label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+        .options label.disabled { color: #adb5bd; cursor: not-allowed; }
+        .opt-note { font-size: 12px; color: var(--sub); }
+
+        /* ---------- 集計・ナビ（スクロールしても上に残る） ---------- */
+        .summary {
+            position: sticky;
+            top: 0;
+            z-index: 5;
+            background: var(--card);
+            border-radius: 8px;
+            padding: 10px 16px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px 16px;
+            margin-bottom: 12px;
+            font-size: 14px;
+        }
+        .stats { display: flex; flex-wrap: wrap; gap: 4px 14px; flex: 1; min-width: 200px; }
+        .stat-add { color: var(--ins-text); font-weight: bold; }
+        .stat-del { color: var(--del-text); font-weight: bold; }
+        .stat-chg { color: #9a6700; font-weight: bold; }
+        .stat-same { color: #2b8a3e; font-weight: bold; }
+        .nav { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+        .nav-pos { font-family: monospace; font-size: 13px; min-width: 4.5em; text-align: center; }
+
+        /* ---------- 差分表示 ---------- */
+        .result {
+            background: var(--card);
+            border-radius: 8px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+            overflow-x: auto;
+        }
+        .message { padding: 24px 16px; text-align: center; color: var(--sub); font-size: 14px; }
+        .message.same { color: #2b8a3e; font-weight: bold; font-size: 15px; }
+        .message button { margin-top: 10px; }
+
+        table.diff {
+            width: 100%;
+            border-collapse: collapse;
+            table-layout: fixed;
+            font-family: monospace;
+            font-size: 13px;
+            line-height: 1.5;
+        }
+        table.diff td { padding: 0 6px; vertical-align: top; }
+        table.diff td.num {
+            width: 3.6em;
+            text-align: right;
+            color: #8c959f;
+            user-select: none;
+            -webkit-user-select: none;
+            background: #fafbfc;
+        }
+        table.diff td.mark {
+            width: 1.6em;
+            text-align: center;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        table.diff td.code { white-space: pre-wrap; word-break: break-all; }
+        table.side td.num.b { border-left: 1px solid var(--border); }
+        td.del { background: var(--del-bg); }
+        td.ins { background: var(--ins-bg); }
+        td.del.mark, td.del.num { color: var(--del-text); }
+        td.ins.mark, td.ins.num { color: var(--ins-text); }
+        td.empty { background: var(--empty-bg); }
+        span.hl-del { background: var(--del-strong); border-radius: 2px; }
+        span.hl-ins { background: var(--ins-strong); border-radius: 2px; }
+        tr.fold td {
+            background: #eef4ff;
+            color: #4a6fa5;
+            text-align: center;
+            cursor: pointer;
+            font-family: sans-serif;
+            font-size: 12px;
+            padding: 3px;
+        }
+        tr.fold td:hover { background: #dde9ff; }
+        tr.current > td:first-child { box-shadow: inset 4px 0 0 var(--accent); }
+        tr.current > td { filter: brightness(0.96); }
+
+        /* 単語・文字単位の表示 */
+        .flow-side { display: grid; grid-template-columns: 1fr 1fr; }
+        .flow-side > .flow + .flow { border-left: 1px solid var(--border); }
+        .flow { font-family: monospace; font-size: 13px; line-height: 1.6; min-width: 0; }
+        .flow-head {
+            font-family: sans-serif;
+            font-size: 12px;
+            font-weight: bold;
+            color: var(--sub);
+            padding: 6px 8px;
+            border-bottom: 1px solid var(--border);
+            background: #fafbfc;
+        }
+        .fline { display: flex; }
+        .fline .num {
+            flex: 0 0 3.6em;
+            text-align: right;
+            padding-right: 8px;
+            color: #8c959f;
+            background: #fafbfc;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        .fline .code { flex: 1; min-width: 0; padding: 0 8px; white-space: pre-wrap; word-break: break-all; }
+        .flow.unified .fline .code { padding: 0 12px; }
+        .flow span.del { background: var(--del-strong); color: var(--del-text); border-radius: 2px; }
+        .flow.unified span.del { text-decoration: line-through; }
+        .flow span.ins { background: var(--ins-strong); color: var(--ins-text); border-radius: 2px; }
+        .flow span.nl { opacity: 0.7; }
+        .flow span.current { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+        @media (max-width: 699px) {
+            body { padding: 12px; }
+            .io { grid-template-columns: 1fr; }
+            .swap { justify-content: center; }
+            .swap button { transform: rotate(90deg); }
+            textarea { height: 160px; }
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <a href="index.html" class="back-link">← トップへ戻る</a>
+    <h1>🔍 テキスト差分比較</h1>
+    <p class="lead">入力したテキストはこの端末の中だけで処理し、外部には送信しません。ファイルはテキストボックスにドラッグ＆ドロップしても読み込めます。</p>
+
+    <div class="io">
+        <div class="io-box" id="box-a">
+            <div class="io-head">
+                <label for="text-a">変更前</label>
+                <span class="file-name" id="file-a"></span>
+                <button class="small secondary" data-open="a">ファイルを開く</button>
+            </div>
+            <textarea id="text-a" placeholder="元のテキストを入力"></textarea>
+        </div>
+        <div class="swap">
+            <button id="btn-swap" class="secondary" title="左右を入れ替える" aria-label="左右を入れ替える">⇄</button>
+        </div>
+        <div class="io-box" id="box-b">
+            <div class="io-head">
+                <label for="text-b">変更後</label>
+                <span class="file-name" id="file-b"></span>
+                <button class="small secondary" data-open="b">ファイルを開く</button>
+            </div>
+            <textarea id="text-b" placeholder="変更後のテキストを入力"></textarea>
+        </div>
+    </div>
+    <input type="file" id="file-input" hidden>
+    <div class="io-actions">
+        <button class="secondary" id="btn-sample">サンプルを入れる</button>
+        <button class="secondary" id="btn-clear">クリア</button>
+    </div>
+
+    <div class="options">
+        <div class="opt-group">
+            <span class="opt-title">比べる単位</span>
+            <label><input type="radio" name="unit" value="line" checked>行</label>
+            <label><input type="radio" name="unit" value="word">単語</label>
+            <label><input type="radio" name="unit" value="char">文字</label>
+        </div>
+        <div class="opt-group">
+            <span class="opt-title">表示方法</span>
+            <label id="lbl-view-side"><input type="radio" name="view" value="side" checked>左右に並べる</label>
+            <label><input type="radio" name="view" value="unified">まとめて表示</label>
+            <span class="opt-note" id="view-note" hidden>画面が狭いため「まとめて表示」にしています</span>
+        </div>
+        <div class="opt-group">
+            <span class="opt-title">無視する違い</span>
+            <label><input type="checkbox" id="opt-ws">空白</label>
+            <label><input type="checkbox" id="opt-case">大文字・小文字</label>
+            <label><input type="checkbox" id="opt-width">全角・半角</label>
+            <label id="lbl-blank"><input type="checkbox" id="opt-blank">空行<span class="opt-note line-only">（行単位のみ）</span></label>
+        </div>
+        <div class="opt-group">
+            <label id="lbl-only"><input type="checkbox" id="opt-only">変更箇所だけ表示<span class="opt-note line-only">（行単位のみ）</span></label>
+        </div>
+    </div>
+
+    <div class="summary" id="summary" hidden>
+        <div class="stats" id="stats"></div>
+        <div class="nav">
+            <button class="small" id="btn-prev">↑ 前の差分</button>
+            <span class="nav-pos" id="nav-pos">0 / 0</span>
+            <button class="small" id="btn-next">↓ 次の差分</button>
+            <button class="small secondary" id="btn-copy">差分をコピー</button>
+        </div>
+    </div>
+
+    <div class="result" id="result"></div>
+</div>
+
+<script>
+(() => {
+    'use strict';
+
+    const $ = (id) => document.getElementById(id);
+    const textA = $('text-a');
+    const textB = $('text-b');
+    const resultEl = $('result');
+
+    const DEBOUNCE_MS = 300;
+    const CONTEXT_LINES = 3;            // 「変更箇所だけ表示」で残す前後の行数
+    const AUTO_MAX_LINES = 5000;        // これを超えたら自動計算しない
+    const AUTO_MAX_CHARS_FINE = 20000;  // 単語・文字単位で自動計算する文字数の上限（左右の合計）
+    const INLINE_MAX_CHARS = 1000;      // 行の中の文字差分を計算する1行の最大文字数
+    const MAX_FILE_BYTES = 5 * 1024 * 1024;
+
+    // ======================================================================
+    //  差分アルゴリズム（Myers の O(ND) 法。中央のスネークで分割して省メモリに）
+    //  a, b は比較用キーの配列。返り値は [種類, aの位置, bの位置] の配列。
+    //  種類 0: 同じ / 1: 削除 / 2: 追加。変更のまとまりの中では削除を先に並べる。
+    // ======================================================================
+    function diffSeq(a, b) {
+        const ops = [];
+        const stack = [{ a0: 0, a1: a.length, b0: 0, b1: b.length }];
+        while (stack.length) {
+            const t = stack.pop();
+            if (t.eq) {
+                for (let i = 0; i < t.n; i++) ops.push([0, t.a + i, t.b + i]);
+                continue;
+            }
+            let { a0, a1, b0, b1 } = t;
+            // 先頭と末尾の共通部分を取り除く
+            while (a0 < a1 && b0 < b1 && a[a0] === b[b0]) { ops.push([0, a0, b0]); a0++; b0++; }
+            let n = 0;
+            while (a0 < a1 && b0 < b1 && a[a1 - 1] === b[b1 - 1]) { a1--; b1--; n++; }
+            if (n) stack.push({ eq: true, a: a1, b: b1, n });   // 末尾の共通部分は最後に出力
+
+            if (a0 === a1 || b0 === b1) {
+                for (let i = a0; i < a1; i++) ops.push([1, i, -1]);
+                for (let j = b0; j < b1; j++) ops.push([2, -1, j]);
+                continue;
+            }
+            const split = bisect(a, a0, a1, b, b0, b1);
+            const N = a1 - a0, M = b1 - b0;
+            if (!split || (split[0] === 0 && split[1] === 0) || (split[0] === N && split[1] === M)) {
+                for (let i = a0; i < a1; i++) ops.push([1, i, -1]);
+                for (let j = b0; j < b1; j++) ops.push([2, -1, j]);
+                continue;
+            }
+            // 後半を先に積む（スタックなので前半が先に処理される）
+            stack.push({ a0: a0 + split[0], a1, b0: b0 + split[1], b1 });
+            stack.push({ a0, a1: a0 + split[0], b0, b1: b0 + split[1] });
+        }
+        return deletesFirst(ops);
+    }
+
+    // 前からと後ろからの探索が出会う点（中央のスネーク）を探し、分割位置を返す
+    function bisect(a, a0, a1, b, b0, b1) {
+        const N = a1 - a0, M = b1 - b0;
+        const maxD = Math.ceil((N + M) / 2);
+        const off = maxD, vLen = 2 * maxD;
+        const v1 = new Int32Array(vLen).fill(-1);
+        const v2 = new Int32Array(vLen).fill(-1);
+        v1[off + 1] = 0;
+        v2[off + 1] = 0;
+        const delta = N - M;
+        const front = (delta % 2 !== 0);
+        let k1s = 0, k1e = 0, k2s = 0, k2e = 0;
+        for (let d = 0; d < maxD; d++) {
+            for (let k1 = -d + k1s; k1 <= d - k1e; k1 += 2) {
+                const k1o = off + k1;
+                let x1 = (k1 === -d || (k1 !== d && v1[k1o - 1] < v1[k1o + 1])) ? v1[k1o + 1] : v1[k1o - 1] + 1;
+                let y1 = x1 - k1;
+                while (x1 < N && y1 < M && a[a0 + x1] === b[b0 + y1]) { x1++; y1++; }
+                v1[k1o] = x1;
+                if (x1 > N) k1e += 2;
+                else if (y1 > M) k1s += 2;
+                else if (front) {
+                    const k2o = off + delta - k1;
+                    if (k2o >= 0 && k2o < vLen && v2[k2o] !== -1 && x1 >= N - v2[k2o]) return [x1, y1];
+                }
+            }
+            for (let k2 = -d + k2s; k2 <= d - k2e; k2 += 2) {
+                const k2o = off + k2;
+                let x2 = (k2 === -d || (k2 !== d && v2[k2o - 1] < v2[k2o + 1])) ? v2[k2o + 1] : v2[k2o - 1] + 1;
+                let y2 = x2 - k2;
+                while (x2 < N && y2 < M && a[a0 + N - x2 - 1] === b[b0 + M - y2 - 1]) { x2++; y2++; }
+                v2[k2o] = x2;
+                if (x2 > N) k2e += 2;
+                else if (y2 > M) k2s += 2;
+                else if (!front) {
+                    const k1o = off + delta - k2;
+                    if (k1o >= 0 && k1o < vLen && v1[k1o] !== -1) {
+                        const x1 = v1[k1o];
+                        const y1 = off + x1 - k1o;
+                        if (x1 >= N - x2) return [x1, y1];
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    function deletesFirst(ops) {
+        const out = [];
+        let dels = [], ins = [];
+        const flush = () => {
+            for (const o of dels) out.push(o);
+            for (const o of ins) out.push(o);
+            dels = []; ins = [];
+        };
+        for (const o of ops) {
+            if (o[0] === 0) { flush(); out.push(o); }
+            else if (o[0] === 1) dels.push(o);
+            else ins.push(o);
+        }
+        flush();
+        return out;
+    }
+
+    // ======================================================================
+    //  入力の分割と、比較用キーの作成
+    // ======================================================================
+    function getOptions() {
+        const unit = document.querySelector('input[name="unit"]:checked').value;
+        return {
+            unit,
+            view: document.querySelector('input[name="view"]:checked').value,
+            ws: $('opt-ws').checked,
+            caseless: $('opt-case').checked,
+            width: $('opt-width').checked,
+            blank: unit === 'line' && $('opt-blank').checked,
+            onlyChanges: unit === 'line' && $('opt-only').checked
+        };
+    }
+
+    const SPACE_RE = /[^\S\n]+/g;               // 改行以外の空白（全角スペース・タブを含む）
+    const ONLY_SPACE_RE = /^[^\S\n]+$/;
+
+    function makeKey(s, opt) {
+        let k = s;
+        if (opt.width) k = k.normalize('NFKC');
+        if (opt.caseless) k = k.toLowerCase();
+        if (opt.ws) k = k.replace(SPACE_RE, ' ').trim();
+        return k;
+    }
+
+    function normalizeNewlines(s) { return s.replace(/\r\n?/g, '\n'); }
+
+    // 末尾の改行は「行の終わり」として扱い、空の行を1つ増やさない
+    function splitLines(s) {
+        if (s === '') return [];
+        const lines = s.split('\n');
+        if (lines[lines.length - 1] === '') lines.pop();
+        return lines;
+    }
+
+    const graphemeSeg = ('Segmenter' in Intl) ? new Intl.Segmenter('ja', { granularity: 'grapheme' }) : null;
+    const wordSeg = ('Segmenter' in Intl) ? new Intl.Segmenter('ja', { granularity: 'word' }) : null;
+
+    function tokenize(s, unit) {
+        const tokens = [];
+        for (const piece of s.split(/(\n)/)) {
+            if (piece === '') continue;
+            if (piece === '\n') { tokens.push('\n'); continue; }
+            if (unit === 'word') {
+                if (wordSeg) for (const seg of wordSeg.segment(piece)) tokens.push(seg.segment);
+                else tokens.push(...(piece.match(/[\p{L}\p{N}_]+|[^\S\n]+|[\s\S]/gu) || []));
+            } else {
+                if (graphemeSeg) for (const seg of graphemeSeg.segment(piece)) tokens.push(seg.segment);
+                else tokens.push(...Array.from(piece));
+            }
+        }
+        return tokens;
+    }
+
+    // 「空白を無視」のとき、空白だけの追加・削除は差分として扱わない
+    const isNeutralToken = (tok, opt) => opt.ws && ONLY_SPACE_RE.test(tok);
+
+    // ======================================================================
+    //  行単位の差分
+    // ======================================================================
+    function lineDiff(A, B, opt) {
+        let ia = A.map((_, i) => i);
+        let ib = B.map((_, i) => i);
+        if (opt.blank) {
+            ia = ia.filter(i => A[i].trim() !== '');
+            ib = ib.filter(i => B[i].trim() !== '');
+        }
+        const ka = ia.map(i => makeKey(A[i], opt));
+        const kb = ib.map(i => makeKey(B[i], opt));
+        return diffSeq(ka, kb).map(([t, x, y]) => [t, x < 0 ? -1 : ia[x], y < 0 ? -1 : ib[y]]);
+    }
+
+    // 差分の操作列を、表示用の「ブロック」（同じ部分 / 変更部分）にまとめる
+    function buildLineBlocks(A, B, ops) {
+        const blocks = [];
+        let pa = 0, pb = 0;   // まだ出力していない元の行番号（空行を無視したときの隙間を埋めるため）
+
+        const push = (kind, row) => {
+            let last = blocks[blocks.length - 1];
+            if (!last || last.kind !== kind) { last = { kind, rows: [] }; blocks.push(last); }
+            last.rows.push(row);
+        };
+        // 比較から外した空行を、元の位置に「同じ扱い」の行として差し込む
+        const flushSkipped = (ua, ub) => {
+            while (pa < ua || pb < ub) {
+                const a = pa < ua ? pa++ : -1;
+                const b = pb < ub ? pb++ : -1;
+                push('equal', { type: 'neutral', a, b });
+            }
+        };
+
+        let i = 0;
+        while (i < ops.length) {
+            const op = ops[i];
+            if (op[0] === 0) {
+                flushSkipped(op[1], op[2]);
+                push('equal', { type: 'equal', a: op[1], b: op[2] });
+                pa = op[1] + 1; pb = op[2] + 1;
+                i++;
+                continue;
+            }
+            const dels = [], ins = [];
+            while (i < ops.length && ops[i][0] === 1) dels.push(ops[i++][1]);
+            while (i < ops.length && ops[i][0] === 2) ins.push(ops[i++][2]);
+            flushSkipped(dels.length ? dels[0] : pa, ins.length ? ins[0] : pb);
+
+            // 変更のまとまりの間に挟まった（無視した）空行も、まとまりの中に含める
+            const left = [], right = [];
+            if (dels.length) {
+                const set = new Set(dels);
+                for (let k = dels[0]; k <= dels[dels.length - 1]; k++) left.push({ idx: k, neutral: !set.has(k) });
+                pa = dels[dels.length - 1] + 1;
+            }
+            if (ins.length) {
+                const set = new Set(ins);
+                for (let k = ins[0]; k <= ins[ins.length - 1]; k++) right.push({ idx: k, neutral: !set.has(k) });
+                pb = ins[ins.length - 1] + 1;
+            }
+            for (const [l, r] of pairLines(left, right, A, B)) {
+                push('change', {
+                    type: 'change',
+                    a: l ? l.idx : -1, aNeutral: l ? l.neutral : false,
+                    b: r ? r.idx : -1, bNeutral: r ? r.neutral : false
+                });
+            }
+        }
+        flushSkipped(A.length, B.length);
+        return blocks;
+    }
+
+    // 変更のまとまりの中で、削除行と追加行を「似ている行どうし」で組にする（順番は保つ）。
+    // 似ていない行は組にせず、片側だけの行として表示する。
+    const PAIR_MIN_SIMILARITY = 0.3;
+    const PAIR_MAX_CELLS = 250000;   // これより大きいまとまりは上から順に組にする
+    function bigrams(s) {
+        const m = new Map();
+        const chars = Array.from(s.replace(SPACE_RE, ''));
+        if (chars.length === 1) m.set(chars[0], 1);
+        for (let i = 0; i < chars.length - 1; i++) {
+            const g = chars[i] + chars[i + 1];
+            m.set(g, (m.get(g) || 0) + 1);
+        }
+        return m;
+    }
+    function similarity(ga, gb) {   // Dice 係数（2文字ずつの組の重なり具合）
+        let total = 0, common = 0;
+        for (const v of ga.values()) total += v;
+        for (const v of gb.values()) total += v;
+        if (!total) return 1;
+        for (const [g, v] of ga) { const w = gb.get(g); if (w) common += Math.min(v, w); }
+        return 2 * common / total;
+    }
+    function pairLines(left, right, A, B) {
+        const n = left.length, m = right.length;
+        if (!n || !m || n * m > PAIR_MAX_CELLS) {
+            const out = [];
+            for (let k = 0; k < Math.max(n, m); k++) out.push([left[k], right[k]]);
+            return out;
+        }
+        const gl = left.map(e => e.neutral ? null : bigrams(A[e.idx]));
+        const gr = right.map(e => e.neutral ? null : bigrams(B[e.idx]));
+        // score[i][j]: left[0..i) と right[0..j) で得られる似ている度合いの合計の最大
+        const W = m + 1;
+        const score = new Float64Array((n + 1) * W);
+        const move = new Uint8Array((n + 1) * W);   // 1: 左だけ, 2: 右だけ, 3: 組
+        for (let i = 1; i <= n; i++) move[i * W] = 1;
+        for (let j = 1; j <= m; j++) move[j] = 2;
+        for (let i = 1; i <= n; i++) {
+            for (let j = 1; j <= m; j++) {
+                let best = score[(i - 1) * W + j], mv = 1;
+                if (score[i * W + j - 1] > best) { best = score[i * W + j - 1]; mv = 2; }
+                if (gl[i - 1] && gr[j - 1]) {
+                    const s = similarity(gl[i - 1], gr[j - 1]);
+                    if (s >= PAIR_MIN_SIMILARITY && score[(i - 1) * W + j - 1] + s > best) {
+                        best = score[(i - 1) * W + j - 1] + s; mv = 3;
+                    }
+                }
+                score[i * W + j] = best;
+                move[i * W + j] = mv;
+            }
+        }
+        // 後ろからたどって、組・左だけ・右だけの並びを作る
+        const steps = [];
+        let i = n, j = m;
+        while (i > 0 || j > 0) {
+            const mv = move[i * W + j];
+            if (mv === 3) { steps.push([left[--i], right[--j]]); }
+            else if (mv === 1) { steps.push([left[--i], null]); }
+            else { steps.push([null, right[--j]]); }
+        }
+        steps.reverse();
+        // 組と組の間では、左だけの行を先、右だけの行を後に並べる
+        const out = [];
+        let lefts = [], rights = [];
+        const flush = () => {
+            for (const l of lefts) out.push([l, null]);
+            for (const r of rights) out.push([null, r]);
+            lefts = []; rights = [];
+        };
+        for (const st of steps) {
+            if (st[0] && st[1]) { flush(); out.push(st); }
+            else if (st[0]) lefts.push(st[0]);
+            else rights.push(st[1]);
+        }
+        flush();
+        return out;
+    }
+
+    // 対応する2行の中で、変わった文字を求める
+    function inlineDiff(sa, sb, opt) {
+        const ta = tokenize(sa, 'char'), tb = tokenize(sb, 'char');
+        const ops = diffSeq(ta.map(t => makeKey(t, opt)), tb.map(t => makeKey(t, opt)));
+        const left = [], right = [];
+        const add = (arr, text, hl) => {
+            const last = arr[arr.length - 1];
+            if (last && last.hl === hl) last.text += text; else arr.push({ text, hl });
+        };
+        for (const [t, x, y] of ops) {
+            if (t === 0) { add(left, ta[x], false); add(right, tb[y], false); }
+            else if (t === 1) add(left, ta[x], !isNeutralToken(ta[x], opt));
+            else add(right, tb[y], !isNeutralToken(tb[y], opt));
+        }
+        return { left, right };
+    }
+
+    // ======================================================================
+    //  状態と描画
+    // ======================================================================
+    let anchors = [];        // 変更箇所ごとの { el, members: [要素] }
+    let current = -1;
+    let expanded = new Set();
+    let manualRequested = false;
+    let lastUnifiedText = '';
+
+    const narrowMQ = window.matchMedia('(max-width: 699px)');
+
+    function el(tag, cls, text) {
+        const e = document.createElement(tag);
+        if (cls) e.className = cls;
+        if (text !== undefined) e.textContent = text;
+        return e;
+    }
+
+    function setStats(items) {
+        const stats = $('stats');
+        stats.textContent = '';
+        for (const [cls, text] of items) stats.appendChild(el('span', cls, text));
+    }
+
+    function showMessage(text, cls, button) {
+        resultEl.textContent = '';
+        const m = el('div', 'message' + (cls ? ' ' + cls : ''), text);
+        if (button) { m.appendChild(document.createElement('br')); m.appendChild(button); }
+        resultEl.appendChild(m);
+    }
+
+    function updateOptionStates() {
+        const isLine = document.querySelector('input[name="unit"]:checked').value === 'line';
+        for (const id of ['opt-blank', 'opt-only']) $(id).disabled = !isLine;
+        $('lbl-blank').classList.toggle('disabled', !isLine);
+        $('lbl-only').classList.toggle('disabled', !isLine);
+        for (const n of document.querySelectorAll('.line-only')) n.hidden = isLine;
+
+        const narrow = narrowMQ.matches;
+        $('view-note').hidden = !narrow;
+        document.querySelector('input[name="view"][value="side"]').disabled = narrow;
+        $('lbl-view-side').classList.toggle('disabled', narrow);
+    }
+
+    function compute() {
+        clearTimeout(debounceTimer);
+        updateOptionStates();
+        const opt = getOptions();
+        const view = narrowMQ.matches ? 'unified' : opt.view;
+        const rawA = normalizeNewlines(textA.value);
+        const rawB = normalizeNewlines(textB.value);
+
+        anchors = [];
+        current = -1;
+        lastUnifiedText = '';
+
+        if (rawA === '' && rawB === '') {
+            $('summary').hidden = true;
+            showMessage('比べたいテキストを左右に入力してください。');
+            return;
+        }
+
+        const A = splitLines(rawA), B = splitLines(rawB);
+        const tooBig = A.length > AUTO_MAX_LINES || B.length > AUTO_MAX_LINES ||
+            (opt.unit !== 'line' && rawA.length + rawB.length > AUTO_MAX_CHARS_FINE);
+        if (tooBig && !manualRequested) {
+            $('summary').hidden = true;
+            const btn = el('button', '', '比較する');
+            btn.addEventListener('click', () => { manualRequested = true; compute(); });
+            showMessage(`テキストが大きいため自動での比較を止めています（変更前 ${A.length} 行・変更後 ${B.length} 行）。`, '', btn);
+            return;
+        }
+        manualRequested = false;
+
+        if (opt.unit === 'line') renderLineDiff(A, B, opt, view, rawA !== rawB);
+        else renderFineDiff(rawA, rawB, opt, view);
+        updateNav();
+    }
+
+    // ---------------- 行単位 ----------------
+    function renderLineDiff(A, B, opt, view, rawDiffers) {
+        const ops = lineDiff(A, B, opt);
+        const blocks = buildLineBlocks(A, B, ops);
+
+        // 集計
+        let added = 0, deleted = 0, changed = 0, same = 0;
+        let totalChars = 0;
+        for (const s of A) totalChars += s.length + 1;
+        for (const s of B) totalChars += s.length + 1;
+        for (const blk of blocks) {
+            for (const r of blk.rows) {
+                if (blk.kind === 'equal') {
+                    if (r.a >= 0) same += A[r.a].length + 1;
+                    if (r.b >= 0) same += B[r.b].length + 1;
+                    continue;
+                }
+                const ra = r.a >= 0 && !r.aNeutral, rb = r.b >= 0 && !r.bNeutral;
+                if (ra && rb) changed++; else if (ra) deleted++; else if (rb) added++;
+                if (r.aNeutral) same += A[r.a].length + 1;
+                if (r.bNeutral) same += B[r.b].length + 1;
+            }
+        }
+        const changeCount = blocks.filter(b => b.kind === 'change').length;
+        $('summary').hidden = false;
+
+        if (changeCount === 0) {
+            setStats([['stat-same', '差分なし'], ['', '一致率 100%']]);
+            showMessage(rawDiffers
+                ? '✅ 2つのテキストは同じです（無視する設定にした違いを除く）'
+                : '✅ 2つのテキストは同じです', 'same');
+            return;
+        }
+        const ratio = totalChars ? Math.round(same / totalChars * 100) : 100;
+        setStats([
+            ['stat-add', `＋${added} 行`],
+            ['stat-del', `−${deleted} 行`],
+            ['stat-chg', `～${changed} 行 変更`],
+            ['', `一致率 ${ratio}%`]
+        ]);
+        lastUnifiedText = buildUnifiedText(A, B, opt);
+
+        const table = el('table', 'diff ' + (view === 'side' ? 'side' : 'unified'));
+        const colgroup = el('colgroup');
+        const cols = view === 'side'
+            ? ['3.6em', '1.6em', '', '3.6em', '1.6em', '']
+            : ['3.6em', '3.6em', '1.6em', ''];
+        for (const w of cols) { const c = el('col'); if (w) c.style.width = w; colgroup.appendChild(c); }
+        table.appendChild(colgroup);
+        const tbody = el('tbody');
+        table.appendChild(tbody);
+
+        const inlineCache = new Map();
+        const getInline = (r) => {
+            if (!inlineCache.has(r)) {
+                const sa = A[r.a], sb = B[r.b];
+                inlineCache.set(r, (sa.length <= INLINE_MAX_CHARS && sb.length <= INLINE_MAX_CHARS)
+                    ? inlineDiff(sa, sb, opt) : null);
+            }
+            return inlineCache.get(r);
+        };
+        const fillCode = (td, text, parts, hlClass) => {
+            if (!parts) { td.textContent = text; return; }
+            for (const p of parts) {
+                if (p.hl) td.appendChild(el('span', hlClass, p.text));
+                else td.appendChild(document.createTextNode(p.text));
+            }
+        };
+
+        blocks.forEach((blk, bi) => {
+            if (blk.kind === 'equal') {
+                renderEqualBlock(tbody, blk, bi, blocks.length, A, B, opt, view);
+                return;
+            }
+            const anchorIdx = anchors.length;
+            const members = [];
+            const addTr = (tr) => { tbody.appendChild(tr); members.push(tr); };
+
+            if (view === 'side') {
+                for (const r of blk.rows) {
+                    const tr = el('tr');
+                    const ra = r.a >= 0 && !r.aNeutral, rb = r.b >= 0 && !r.bNeutral;
+                    const inline = (ra && rb) ? getInline(r) : null;
+                    // 左（変更前）
+                    if (r.a < 0) {
+                        tr.append(el('td', 'num empty'), el('td', 'mark empty'), el('td', 'code empty'));
+                    } else {
+                        const c = ra ? 'del' : '';
+                        tr.append(el('td', 'num ' + c, String(r.a + 1)), el('td', 'mark ' + c, ra ? '−' : ''));
+                        const td = el('td', 'code ' + c);
+                        fillCode(td, A[r.a], inline && inline.left, 'hl-del');
+                        tr.appendChild(td);
+                    }
+                    // 右（変更後）
+                    if (r.b < 0) {
+                        tr.append(el('td', 'num b empty'), el('td', 'mark empty'), el('td', 'code empty'));
+                    } else {
+                        const c = rb ? 'ins' : '';
+                        tr.append(el('td', 'num b ' + c, String(r.b + 1)), el('td', 'mark ' + c, rb ? '+' : ''));
+                        const td = el('td', 'code ' + c);
+                        fillCode(td, B[r.b], inline && inline.right, 'hl-ins');
+                        tr.appendChild(td);
+                    }
+                    addTr(tr);
+                }
+            } else {
+                // まとめて表示：まとまりの削除行をすべて出してから追加行を出す
+                for (const r of blk.rows) {
+                    if (r.a < 0) continue;
+                    const ra = !r.aNeutral;
+                    const inline = (ra && r.b >= 0 && !r.bNeutral) ? getInline(r) : null;
+                    const c = ra ? 'del' : '';
+                    const tr = el('tr');
+                    tr.append(el('td', 'num ' + c, String(r.a + 1)), el('td', 'num ' + c), el('td', 'mark ' + c, ra ? '−' : ''));
+                    const td = el('td', 'code ' + c);
+                    fillCode(td, A[r.a], inline && inline.left, 'hl-del');
+                    tr.appendChild(td);
+                    addTr(tr);
+                }
+                for (const r of blk.rows) {
+                    if (r.b < 0) continue;
+                    const rb = !r.bNeutral;
+                    const inline = (rb && r.a >= 0 && !r.aNeutral) ? getInline(r) : null;
+                    const c = rb ? 'ins' : '';
+                    const tr = el('tr');
+                    tr.append(el('td', 'num ' + c), el('td', 'num ' + c, String(r.b + 1)), el('td', 'mark ' + c, rb ? '+' : ''));
+                    const td = el('td', 'code ' + c);
+                    fillCode(td, B[r.b], inline && inline.right, 'hl-ins');
+                    tr.appendChild(td);
+                    addTr(tr);
+                }
+            }
+            for (const tr of members) tr.dataset.group = anchorIdx;
+            anchors.push({ el: members[0], members });
+        });
+
+        resultEl.textContent = '';
+        resultEl.appendChild(table);
+    }
+
+    function renderEqualBlock(tbody, blk, bi, blockCount, A, B, opt, view) {
+        const rows = blk.rows;
+        let showFrom = 0, showTo = rows.length;   // [showFrom, showTo) の前後だけ表示し、間をたたむ
+        let foldStart = -1, foldEnd = -1;
+        if (opt.onlyChanges && !expanded.has(bi)) {
+            const keepHead = bi === 0 ? 0 : CONTEXT_LINES;
+            const keepTail = bi === blockCount - 1 ? 0 : CONTEXT_LINES;
+            if (rows.length - keepHead - keepTail >= 2) {
+                foldStart = keepHead;
+                foldEnd = rows.length - keepTail;
+            }
+        }
+        const addRow = (r) => {
+            const tr = el('tr');
+            const ta = r.a >= 0 ? A[r.a] : '', tb = r.b >= 0 ? B[r.b] : '';
+            if (view === 'side') {
+                if (r.a >= 0) tr.append(el('td', 'num', String(r.a + 1)), el('td', 'mark'), el('td', 'code', ta));
+                else tr.append(el('td', 'num empty'), el('td', 'mark empty'), el('td', 'code empty'));
+                if (r.b >= 0) tr.append(el('td', 'num b', String(r.b + 1)), el('td', 'mark'), el('td', 'code', tb));
+                else tr.append(el('td', 'num b empty'), el('td', 'mark empty'), el('td', 'code empty'));
+            } else {
+                tr.append(
+                    el('td', 'num', r.a >= 0 ? String(r.a + 1) : ''),
+                    el('td', 'num', r.b >= 0 ? String(r.b + 1) : ''),
+                    el('td', 'mark'),
+                    el('td', 'code', r.a >= 0 ? ta : tb)
+                );
+            }
+            tbody.appendChild(tr);
+        };
+        for (let i = showFrom; i < showTo; i++) {
+            if (i === foldStart) {
+                const hidden = foldEnd - foldStart;
+                const tr = el('tr', 'fold');
+                const td = el('td', '', `… ${hidden} 行同じ（クリックで表示）…`);
+                td.colSpan = view === 'side' ? 6 : 4;
+                tr.appendChild(td);
+                tr.addEventListener('click', () => { expanded.add(bi); compute(); });
+                tbody.appendChild(tr);
+                i = foldEnd - 1;
+                continue;
+            }
+            addRow(rows[i]);
+        }
+    }
+
+    // 「差分をコピー」用：diff -u 形式のテキスト（空行を無視する設定は使わない）
+    function buildUnifiedText(A, B, opt) {
+        const ops = lineDiff(A, B, { ...opt, blank: false });
+        const n = ops.length;
+        const isChange = (o) => o[0] !== 0;
+        const hunks = [];
+        let idx = 0;
+        while (idx < n) {
+            if (!isChange(ops[idx])) { idx++; continue; }
+            const s = Math.max(0, idx - CONTEXT_LINES);
+            let e = idx;
+            for (;;) {
+                while (e < n && isChange(ops[e])) e++;
+                let k = e;
+                while (k < n && !isChange(ops[k]) && k - e < 2 * CONTEXT_LINES) k++;
+                if (k < n && isChange(ops[k])) { e = k; continue; }
+                break;
+            }
+            const end = Math.min(n, e + CONTEXT_LINES);
+            hunks.push([s, end]);
+            idx = end;
+        }
+        if (!hunks.length) return '';
+
+        const out = ['--- 変更前', '+++ 変更後'];
+        let opPos = 0, aBefore = 0, bBefore = 0;
+        for (const [s, e] of hunks) {
+            for (; opPos < s; opPos++) {
+                if (ops[opPos][0] !== 2) aBefore++;
+                if (ops[opPos][0] !== 1) bBefore++;
+            }
+            let aLen = 0, bLen = 0;
+            const lines = [];
+            for (let i = s; i < e; i++) {
+                const [t, x, y] = ops[i];
+                if (t === 0) { lines.push(' ' + A[x]); aLen++; bLen++; }
+                else if (t === 1) { lines.push('-' + A[x]); aLen++; }
+                else { lines.push('+' + B[y]); bLen++; }
+            }
+            const aStart = aLen ? aBefore + 1 : aBefore;
+            const bStart = bLen ? bBefore + 1 : bBefore;
+            out.push(`@@ -${aStart},${aLen} +${bStart},${bLen} @@`, ...lines);
+        }
+        return out.join('\n') + '\n';
+    }
+
+    // ---------------- 単語・文字単位 ----------------
+    function renderFineDiff(rawA, rawB, opt, view) {
+        const ta = tokenize(rawA, opt.unit), tb = tokenize(rawB, opt.unit);
+        const ops = diffSeq(ta.map(t => makeKey(t, opt)), tb.map(t => makeKey(t, opt)));
+
+        // 連続する同じ種類の操作をまとめる。変更のまとまりには番号（group）を振る
+        const segs = [];
+        let group = -1, inChange = false;
+        let added = 0, deleted = 0, same = 0;
+        for (const [t, x, y] of ops) {
+            const tok = t === 2 ? tb[y] : ta[x];
+            const neutral = t !== 0 && isNeutralToken(tok, opt);
+            const kind = (t === 0 || neutral) ? 0 : t;
+            if (kind === 0) {
+                inChange = false;
+                if (t === 0) same += ta[x].length + tb[y].length;
+                else same += tok.length;
+            } else {
+                if (!inChange) { group++; inChange = true; }
+                if (t === 1) deleted += tok.length; else added += tok.length;
+            }
+            // 同じ部分は左右それぞれの文字を持つ（大文字小文字などを無視した場合に左右で違うため）
+            const a = (t === 0 || t === 1) ? ta[x] : '';
+            const b = (t === 0 || t === 2) ? tb[y] : '';
+            const g = kind === 0 ? -1 : group;
+            const last = segs[segs.length - 1];
+            if (last && last.kind === kind && last.g === g && last.side === t) { last.a += a; last.b += b; }
+            else segs.push({ kind, side: t, g, a, b });
+        }
+        const changeCount = group + 1;
+        $('summary').hidden = false;
+
+        if (changeCount === 0) {
+            setStats([['stat-same', '差分なし'], ['', '一致率 100%']]);
+            showMessage(rawA !== rawB
+                ? '✅ 2つのテキストは同じです（無視する設定にした違いを除く）'
+                : '✅ 2つのテキストは同じです', 'same');
+            lastUnifiedText = '';
+            return;
+        }
+        const total = rawA.length + rawB.length;
+        setStats([
+            ['stat-add', `＋${added} 文字`],
+            ['stat-del', `−${deleted} 文字`],
+            ['stat-chg', `${changeCount} か所 変更`],
+            ['', `一致率 ${total ? Math.round(same / total * 100) : 100}%`]
+        ]);
+        lastUnifiedText = buildUnifiedText(splitLines(rawA), splitLines(rawB), opt);
+
+        const groupEls = [];   // group 番号 → 要素の配列
+        const reg = (g, span) => { (groupEls[g] = groupEls[g] || []).push(span); };
+
+        // 1つの流れ（行番号付きの行の並び）を作る
+        function makeFlow(title, cls, numbered) {
+            const flow = el('div', 'flow ' + cls);
+            if (title) flow.appendChild(el('div', 'flow-head', title));
+            let lineNo = 0, code = null;
+            const newLine = () => {
+                lineNo++;
+                const line = el('div', 'fline');
+                if (numbered) line.appendChild(el('span', 'num', String(lineNo)));
+                code = el('span', 'code');
+                line.appendChild(code);
+                flow.appendChild(line);
+            };
+            newLine();
+            // text を書き込む。changeCls があれば色付き。breakOnNewline=false の改行は ↵ だけ表示して改行しない
+            const write = (text, changeCls, g, breakOnNewline) => {
+                const parts = text.split('\n');
+                parts.forEach((part, i) => {
+                    if (part) {
+                        if (changeCls) { const s = el('span', changeCls, part); code.appendChild(s); reg(g, s); }
+                        else code.appendChild(document.createTextNode(part));
+                    }
+                    if (i < parts.length - 1) {
+                        if (changeCls) { const s = el('span', changeCls + ' nl', '↵'); code.appendChild(s); reg(g, s); }
+                        if (breakOnNewline) newLine();
+                    }
+                });
+            };
+            return { flow, write };
+        }
+
+        resultEl.textContent = '';
+        if (view === 'side') {
+            const wrap = el('div', 'flow-side');
+            const L = makeFlow('変更前', 'left', true);
+            const R = makeFlow('変更後', 'right', true);
+            for (const s of segs) {
+                if (s.side === 0) { L.write(s.a, null, -1, true); R.write(s.b, null, -1, true); }
+                else if (s.side === 1) L.write(s.a, s.kind ? 'del' : null, s.g, true);
+                else R.write(s.b, s.kind ? 'ins' : null, s.g, true);
+            }
+            wrap.append(L.flow, R.flow);
+            resultEl.appendChild(wrap);
+        } else {
+            const U = makeFlow('', 'unified', false);
+            for (const s of segs) {
+                if (s.side === 0) U.write(s.b, null, -1, true);
+                else if (s.side === 1) {
+                    // 無視した空白の削除は表示しない（変更後の側の空白だけを見せる）
+                    if (s.kind) U.write(s.a, 'del', s.g, false);
+                }
+                else U.write(s.b, s.kind ? 'ins' : null, s.g, true);
+            }
+            resultEl.appendChild(U.flow);
+        }
+        for (let g = 0; g < changeCount; g++) {
+            const members = groupEls[g] || [];
+            // 左右表示では、追加側（右）があればそちらを基準にスクロールする
+            const target = members.find(m => m.closest('.right')) || members[0];
+            anchors.push({ el: target, members });
+        }
+    }
+
+    // ---------------- ナビゲーション ----------------
+    function updateNav() {
+        $('nav-pos').textContent = anchors.length ? `${current >= 0 ? current + 1 : '-'} / ${anchors.length}` : '0 / 0';
+        $('btn-prev').disabled = $('btn-next').disabled = anchors.length === 0;
+        $('btn-copy').disabled = !lastUnifiedText;
+    }
+    function goTo(i) {
+        if (!anchors.length) return;
+        if (current >= 0 && anchors[current]) anchors[current].members.forEach(m => m.classList.remove('current'));
+        current = (i + anchors.length) % anchors.length;
+        const a = anchors[current];
+        a.members.forEach(m => m.classList.add('current'));
+        if (a.el) {
+            // 上に固定した集計バーに隠れないよう、位置を計算してスクロール
+            const top = a.el.getBoundingClientRect().top + window.scrollY - $('summary').offsetHeight - 24;
+            window.scrollTo({ top, behavior: 'smooth' });
+        }
+        updateNav();
+    }
+    $('btn-next').addEventListener('click', () => goTo(current + 1));
+    $('btn-prev').addEventListener('click', () => goTo(current < 0 ? anchors.length - 1 : current - 1));
+
+    $('btn-copy').addEventListener('click', async () => {
+        const btn = $('btn-copy');
+        try {
+            await navigator.clipboard.writeText(lastUnifiedText);
+        } catch {
+            const ta = el('textarea');
+            ta.value = lastUnifiedText;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            ta.remove();
+        }
+        btn.textContent = 'コピーしました';
+        setTimeout(() => { btn.textContent = '差分をコピー'; }, 1500);
+    });
+
+    // ======================================================================
+    //  入力まわり
+    // ======================================================================
+    let debounceTimer = null;
+    function schedule() {
+        clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => { expanded = new Set(); compute(); }, DEBOUNCE_MS);
+    }
+    for (const [ta, label] of [[textA, 'file-a'], [textB, 'file-b']]) {
+        ta.addEventListener('input', () => {
+            const f = $(label);
+            if (f.textContent && !f.dataset.edited) { f.dataset.edited = '1'; f.textContent += '・編集あり'; }
+            schedule();
+        });
+    }
+    for (const input of document.querySelectorAll('.options input')) {
+        input.addEventListener('change', () => { expanded = new Set(); compute(); });
+    }
+    narrowMQ.addEventListener('change', compute);
+
+    function setFileLabel(side, text) {
+        const f = $('file-' + side);
+        f.textContent = text;
+        f.title = text;
+        delete f.dataset.edited;
+    }
+
+    $('btn-swap').addEventListener('click', () => {
+        [textA.value, textB.value] = [textB.value, textA.value];
+        const fa = $('file-a'), fb = $('file-b');
+        const [ta, ea] = [fa.textContent, fa.dataset.edited];
+        const [tb, eb] = [fb.textContent, fb.dataset.edited];
+        setFileLabel('a', tb); if (eb) fa.dataset.edited = eb;
+        setFileLabel('b', ta); if (ea) fb.dataset.edited = ea;
+        expanded = new Set();
+        compute();
+    });
+
+    $('btn-clear').addEventListener('click', () => {
+        textA.value = '';
+        textB.value = '';
+        setFileLabel('a', '');
+        setFileLabel('b', '');
+        expanded = new Set();
+        compute();
+    });
+
+    $('btn-sample').addEventListener('click', () => {
+        textA.value = [
+            '吾輩は猫である。名前はまだ無い。',
+            'どこで生れたかとんと見当がつかぬ。',
+            '何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。',
+            '吾輩はここで始めて人間というものを見た。',
+            'しかもあとで聞くとそれは書生という人間中で一番獰悪な種族であったそうだ。',
+            '',
+            'Version 1.0',
+            'この書生というのは時々我々を捕えて煮て食うという話である。'
+        ].join('\n');
+        textB.value = [
+            '吾輩は猫である。名前はもうある。',
+            'どこで生れたかとんと見当がつかぬ。',
+            '何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。',
+            'しかもあとで聞くとそれは学生という人間中で一番獰悪な種族であったそうだ。',
+            '',
+            'version 1.0',
+            'この学生というのは時々我々を捕えて煮て食うという話である。',
+            'しかしその当時は何という考もなかったから別段恐しいとも思わなかった。'
+        ].join('\n');
+        setFileLabel('a', '');
+        setFileLabel('b', '');
+        expanded = new Set();
+        compute();
+    });
+
+    // ---------- ファイルの読み込み（ボタン・ドラッグ＆ドロップ） ----------
+    async function loadFile(file, side) {
+        if (file.size > MAX_FILE_BYTES) {
+            alert(`ファイルが大きすぎます（${(file.size / 1024 / 1024).toFixed(1)} MB）。5 MB 以下のファイルを選んでください。`);
+            return;
+        }
+        const buf = await file.arrayBuffer();
+        let text, enc = 'UTF-8';
+        try {
+            text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+        } catch {
+            // UTF-8 として読めなければ Shift_JIS として読む（日本語の古いファイル向け）
+            text = new TextDecoder('shift_jis').decode(buf);
+            enc = 'Shift_JIS';
+        }
+        if (text.includes('\u0000')) {
+            alert('テキストファイルではないようです（' + file.name + '）。');
+            return;
+        }
+        (side === 'a' ? textA : textB).value = text;
+        setFileLabel(side, `📄 ${file.name}（${enc}）`);
+        expanded = new Set();
+        compute();
+    }
+
+    const fileInput = $('file-input');
+    let openSide = 'a';
+    for (const btn of document.querySelectorAll('[data-open]')) {
+        btn.addEventListener('click', () => { openSide = btn.dataset.open; fileInput.click(); });
+    }
+    fileInput.addEventListener('change', () => {
+        if (fileInput.files[0]) loadFile(fileInput.files[0], openSide);
+        fileInput.value = '';
+    });
+
+    const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+    for (const side of ['a', 'b']) {
+        const box = $('box-' + side);
+        let depth = 0;
+        box.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; depth++; box.classList.add('dragover'); });
+        box.addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; box.classList.remove('dragover'); } });
+        box.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+        box.addEventListener('drop', (e) => {
+            depth = 0;
+            box.classList.remove('dragover');
+            if (!hasFiles(e)) return;          // 文字列のドロップはそのままテキストボックスへ
+            e.preventDefault();
+            e.stopPropagation();
+            const file = e.dataTransfer.files[0];
+            if (file) loadFile(file, side);
+        });
+    }
+    // 入力欄の外にファイルを落としたとき、ブラウザがファイルを開いてページが移動しないようにする
+    window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+    window.addEventListener('drop', (e) => { if (hasFiles(e)) e.preventDefault(); });
+
+    compute();
+})();
+</script>
+
+</body>
+</html>
