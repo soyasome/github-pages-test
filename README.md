@@ -9,6 +9,7 @@ GitHub Pages で公開している、制作物・実験用ページの置き場�
 | [`index.html`](index.html) | トップページ（各ページへのリンク集） |
 | [`page_opencvjs_demo.html`](page_opencvjs_demo.html) | OpenCV.js によるカメラ映像のリアルタイム画像処理（オリジナル / カートゥーン / グレースケール / 2値化 / Canny エッジ抽出） |
 | [`page_text_processer.html`](page_text_processer.html) | テキスト加工ツール（文字数・行数カウント、連番付与、行ソート、置換、行頭・行末への付与、改行⇔文字列変換） |
+| [`page_text_diff.html`](page_text_diff.html) | テキスト差分比較（行 / 単語 / 文字単位、左右に並べる / まとめて表示、空白・大文字小文字・全角半角・空行の無視、変更箇所へのジャンプ、diff -u 形式でコピー、ファイルのドラッグ＆ドロップ） |
 | [`page_sensor_viewer.html`](page_sensor_viewer.html) | スマホのセンサー情報ビューア（傾き・方位・加速度・ジャイロ・位置情報・マイク音量・タッチ・端末情報・バイブ） |
 | [`page_fluid.html`](page_fluid.html) | 液体シミュレーション（① 波紋 / ④ PBF / ⑥ MLS-MPM（WebGPU）。案を切り替えて表示。本体は `fluid/` 以下） |
 | [`page_mr_ball.html`](page_mr_ball.html) | MRボール転がし（WebXR）。本物の床や机でボールが跳ね、物の裏に隠れる。部屋の形を写真の色付きで記録し、3D 表示・GLB 保存もできる。Android の Chrome 用。本体は [`mr-ball/`](mr-ball/README.md) 以下 |
